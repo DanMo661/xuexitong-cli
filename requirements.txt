@@ -1,7 +1,8 @@
 requests>=2.28
 pycryptodome>=3.18
-mcp>=1.2
-# 桌面助手（assistant/）
+# mcp 2.x 起 FastMCP 改名 MCPServer，server.py 两代都兼容；3.x 再改名时上界兜住
+mcp>=1.2,<3
+# 桌面助手（assistant/）才需要，纯 MCP/CLI 用户可不装
 PySide6>=6.6
-windows-toasts>=1.0
-pywin32>=306
+windows-toasts>=1.0; sys_platform == "win32"
+pywin32>=306; sys_platform == "win32"

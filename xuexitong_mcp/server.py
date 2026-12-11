@@ -7,30 +7,51 @@
 from __future__ import annotations
 
 import functools
+import inspect
 import os
+import sys
 from datetime import datetime, timedelta
 
 try:  # mcp 1.x
     from mcp.server.fastmcp import FastMCP
-except ModuleNotFoundError:  # mcp 2.x 把 FastMCP 改名为 MCPServer，构造参数和 tool 装饰器不变
-    try:
+except ImportError as _err_1x:
+    try:  # mcp 2.x 把 FastMCP 改名为 MCPServer，构造参数和 tool 装饰器不变
         from mcp.server.mcpserver import MCPServer as FastMCP
-    except ModuleNotFoundError as exc:
+    except ImportError as _err_2x:
+        # 两个导入都失败：把两代真实错误都亮出来，别只报 2.x 的那条误导排查
         raise SystemExit(
-            "没有找到可用的 mcp 包，MCP 服务无法启动。先装依赖：pip install -r requirements.txt"
-            "（或 pip install \"mcp>=1.2\"）。原始错误：" + str(exc)
+            "没有找到可用的 mcp 包，MCP 服务无法启动。\n"
+            f"当前解释器：{sys.executable}\n"
+            f"  mcp 1.x 导入错误：{_err_1x}\n"
+            f"  mcp 2.x 导入错误：{_err_2x}\n"
+            f"装依赖：\"{sys.executable}\" -m pip install \"mcp>=1.2,<3\" requests pycryptodome\n"
+            "（完整依赖见仓库 requirements.txt）"
         ) from None
 
-from .client import (ChaoxingClient, strip_tags, week_in_schedule, ms_to_date)
+try:
+    from .client import (ChaoxingClient, strip_tags, week_in_schedule,
+                         ms_to_date, sanitize_filename)
+except ImportError as _err_dep:
+    raise SystemExit(
+        "MCP 服务缺少运行依赖，无法启动。\n"
+        f"当前解释器：{sys.executable}\n"
+        f"缺失模块：{_err_dep}\n"
+        f"装依赖：\"{sys.executable}\" -m pip install \"mcp>=1.2,<3\" requests pycryptodome"
+    ) from None
+
 from . import __version__
 
-mcp = FastMCP("xuexitong", instructions=(
+_INSTRUCTIONS = (
     "学习通(超星)只读查询工具：课表（含真实日期/导出 .ics 日历）、课程、资料（递归搜索）、"
     "作业（含截止时间/得分/全课程截止看板）、考试、章节进度（含全课程进度总览）、"
     "通知（含关键词搜索）、云盘、个人资料。本服务只做查询，"
     "不提供签到/刷课/答题等任何写入功能。未登录时所有工具会自动尝试用 "
     "config.json 或环境变量里的凭据登录。"
-))
+)
+_mcp_kwargs = {"instructions": _INSTRUCTIONS}
+if "version" in inspect.signature(FastMCP.__init__).parameters:  # mcp 2.x 才支持
+    _mcp_kwargs["version"] = __version__
+mcp = FastMCP("xuexitong", **_mcp_kwargs)
 
 _WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
@@ -53,7 +74,10 @@ def login(phone: str = "", password: str = "") -> str:
     """登录学习通（手机号+密码），成功后会话持久化到本地，供其他工具使用。
     不传参数时自动使用 config.json 或环境变量 CHAOXING_PHONE/CHAOXING_PASSWORD 中的凭据。"""
     s = _client()
-    res = s.login(phone or None, password or None)
+    try:
+        res = s.login(phone or None, password or None)
+    except Exception as e:  # 断网/超时等：返回可读错误，别让 MCP 层只报通用异常
+        return "登录失败：" + _fmt(e)
     if not res.ok:
         return "登录失败：" + res.msg
     name = ""
@@ -90,6 +114,7 @@ def get_schedule(week: int = 0) -> str:
     周次区间；首次需逐周拉取，稍慢，结果缓存 10 分钟）；传周数（如 3）
     只返回第 3 周的课，并给出每个安排的真实日期。
     星期按服务端协议"周一=1"解释（用下发 day 字段交叉验证过）。"""
+    week = max(0, min(int(week or 0), 60))  # 防极端入参让日期加法溢出
     s = _client()
     lg = s.ensure_login()
     if not lg.ok:
@@ -154,6 +179,7 @@ def export_schedule_ics(save_dir: str, filename: str = "课表.ics") -> str:
     """把本学期课表导出为 .ics 日历文件（可导入手机/电脑日历 App），
     覆盖全学期所有周次的课。日期与上下课钟点均取自学校在服务端配置的
     学期起始日与真实节次表，每节课自带 30 分钟前提醒。save_dir 为绝对路径。"""
+    filename = sanitize_filename(filename or "课表.ics", "课表.ics")  # 防 ../ 穿透
     s = _client()
     lg = s.ensure_login()
     if not lg.ok:
@@ -450,6 +476,7 @@ def list_notices(unread_only: bool = False, limit: int = 20, keyword: str = "") 
     keyword 在客户端按标题+正文过滤（搜索范围=最近约 100 条，服务端
     不支持关键词参数）；unread_only=True 只看未读；limit 控制返回条数
     （每条含标题/发送人/时间/正文摘要，摘要 160 字）。"""
+    limit = max(1, min(int(limit or 20), 100))  # 负数会被当成倒数切片，先夹住
     s = _client()
     lg = s.ensure_login()
     if not lg.ok:

@@ -69,14 +69,20 @@ pip install -r requirements.txt   # requests / pycryptodome / mcp / PySide6 / wi
 Python >= 3.10。也可以安装为命令（可选）：
 
 ```bash
-pip install .        # 得到 xuexitong-mcp / xuexitong-cli / xxt / xuexitong-assistant 四个命令
+pip install -e .     # 得到 xuexitong-mcp / xuexitong-cli / xxt / xuexitong-assistant 四个命令
 ```
+
+> 装命令请用 `-e`（editable）。非 editable 的 `pip install .` 会把包复制进
+> `site-packages`，程序按包位置就找不到仓库根目录的 `config.json`，表现为
+> 「MCP 连得上、但每个工具都提示未提供凭据」。必须非 editable 安装时，
+> 用环境变量 `XXT_HOME` 指向放 `config.json` 的目录。
 
 ## 凭据配置（三选一，优先级从高到低）
 
-1. **调用 `login` 工具时传入** `phone` / `password` 参数
+1. **调用 `login` 工具时传入** `phone` / `password` 参数（注意：参数会进客户端对话历史，日常更推荐 2/3）
 2. **环境变量** `CHAOXING_PHONE` / `CHAOXING_PASSWORD`（推荐服务器场景，凭据不落盘）
-3. **`config.json`**（与代码同目录）：
+3. **`config.json`**（优先级：`XXT_HOME` 目录 → 仓库根目录 → 包目录 → 当前目录）。
+   MCP 进程由客户端拉起，工作目录不可控，**首选放在仓库根** 或用 `XXT_HOME`：
 
 ```bash
 copy config.example.json config.json   # Linux: cp
@@ -88,14 +94,15 @@ copy config.example.json config.json   # Linux: cp
 `command` 必须是**装了依赖的那个 python** 的绝对路径（Windows 上别写裸 `python`，PATH 里可能指向 Microsoft Store 的占位程序）。三种写法任选其一：
 
 ```jsonc
-// 1. 源码直接运行（clone 后免安装，路径最不容易出错）
+// 1. 源码直接运行（clone 后免安装，路径最不容易出错，首选）
 { "command": "D:/Python/python.exe", "args": ["D:/path/to/xuexitong-cli/xuexitong_server.py"] }
 
-// 2. 模块方式运行（需要 cwd 指向仓库根）
+// 2. 模块方式运行（需要 cwd 指向仓库根；部分客户端不支持 cwd，能用 1 就别用 2）
 { "command": "D:/Python/python.exe", "args": ["-m", "xuexitong_mcp"], "cwd": "D:/path/to/xuexitong-cli" }
 
-// 3. pip install . 之后用命令名（必须用装依赖那个环境里的命令）
-{ "command": "xuexitong-mcp" }
+// 3. pip install -e . 之后用 venv 里命令的绝对路径（GUI 客户端不会激活 venv，裸命令名会找不到）
+{ "command": "D:/path/to/xuexitong-cli/.venv/Scripts/xuexitong-mcp.exe" }
+// 用的是系统 Python 就换成 D:/Python/Scripts/xuexitong-mcp.exe
 ```
 
 外层按客户端惯例包一层。ZCode 写在 `~/.zcode/cli/config.json` 的 `mcp.servers` 下；Claude Desktop 写在 `claude_desktop_config.json`、Cline 写在 `cline_mcp_settings.json`、Cursor 写在 `mcp.json`，都放在 `mcpServers` 下：
@@ -112,11 +119,14 @@ copy config.example.json config.json   # Linux: cp
 }
 ```
 
+> `"disabled"` 是 Cline 的字段，Claude Desktop / Cursor 不认识，照抄可能被当成配置错误——不是 Cline 就删掉这一行。
+
 ### 连不上：`MCP error -32000: Connection closed`
 
-客户端启动子进程后对方立刻退出，它只会报这一句，真正的错误在 stderr 里被藏掉了。用配置里的同一条命令手动跑一遍就能看到原因：
+客户端启动子进程后对方立刻退出，它只会报这一句，真正的错误在 stderr 里被藏掉了。用配置里的同一条命令手动跑一遍就能看到原因（**在非仓库目录跑**，最接近客户端的真实情况）：
 
-```bash
+```bat
+cd /d C:\    :: cmd 写法；PowerShell 用 cd C:\
 D:/Python/python.exe D:/path/to/xuexitong-cli/xuexitong_server.py
 # 正常表现：没有任何输出、进程常驻；Ctrl+C 退出。确认没问题再回客户端点 Retry Connection
 ```
@@ -126,7 +136,11 @@ D:/Python/python.exe D:/path/to/xuexitong-cli/xuexitong_server.py
 - **用了没装依赖的 python**：`ModuleNotFoundError: No module named 'mcp'` → 在同一个 python 里 `pip install -r requirements.txt`
 - **mcp 2.x 配了旧代码**：`No module named 'mcp.server.fastmcp'` → 拉最新代码（已兼容 2.x），或在同一环境 `pip install "mcp<2"`
 - **裸 `python` 指向 Store 占位程序**：换成绝对路径
+- **用了 `pythonw.exe`**：它没有 stdin/stdout，MCP 必然 Connection closed；只能用 `python.exe`
+- **方式 2 没配 `cwd`**：客户端可能在任意目录拉起进程，`-m xuexitong_mcp` 就找不到包 → 换方式 1（脚本绝对路径）
 - **缺 `config.json` 且没设环境变量**：服务能起来、连接正常，只是每次工具调用才报登录失败，不会表现为 Connection closed
+- **非 editable 安装 + config.json 放仓库根**：工具都在，但每次都报「未提供凭据」→ 改 `pip install -e .`，或设 `XXT_HOME`
+- **mcp 1.x 的 stderr 有 `INFO Processing request`**：这是正常日志（走 stderr，不影响协议），不是错误
 
 ## 学习通小助手（桌面常驻助手 v4.0）
 
@@ -240,7 +254,7 @@ xxt ics -o 课表.ics           # 全学期课表导出日历
 ## 旧版 tkinter 悬浮窗（v1，兼容保留）
 
 ```bash
-python -m xuexitong_mcp.widget       # 或 pip install . 后运行 xuexitong-assistant
+python -m xuexitong_mcp.widget       # 或 pip install -e . 后运行 xuexitong-assistant
 ```
 
 - **收起态**：状态点 + 日期/周次/星期 + 下一节课（倒计时）/ 正在上课（带进度条）+ 待交作业数 + 明天首课，卡片约 336px 宽
@@ -377,7 +391,7 @@ xuexitong_server.py  # 兼容旧配置的直接运行入口
 tests/              # 纯逻辑单测（零依赖：python tests/run_tests.py 会串跑
                     #   run_tests.py(协议) + test_assistant.py(助手/CLI) +
                     #   test_weekgrid.py(课表网格)，也各自兼容 pytest）
-pyproject.toml      # pip install . 打包配置（xuexitong-mcp / xuexitong-cli / xxt / xuexitong-assistant 四个命令）
+pyproject.toml      # pip install -e . 打包配置（xuexitong-mcp / xuexitong-cli / xxt / xuexitong-assistant 四个命令）
 ```
 
 ## License

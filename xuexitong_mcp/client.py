@@ -402,13 +402,22 @@ class ChaoxingClient:
                  phone: str | None = None, password: str | None = None,
                  timeout: float = TIMEOUT):
         if config_dir is None:
-            # 默认凭据目录：仓库根目录（config.example.json 所在层）优先，
-            # 其次包目录本身——兼容两种放置习惯，向上都不会再远
+            # 默认凭据目录（按优先级）：XXT_HOME 环境变量 > 仓库根目录
+            # （config.example.json 所在层）> 包目录 > 当前工作目录。
+            # 非 editable 的 `pip install .` 会把包复制进 site-packages，
+            # 前两层都找不到 config.json，用 XXT_HOME / cwd 兜底。
             pkg_dir = os.path.dirname(os.path.abspath(__file__))
             root_dir = os.path.dirname(pkg_dir)
-            config_dir = next(
-                (d for d in (root_dir, pkg_dir)
-                 if os.path.exists(os.path.join(d, "config.json"))), root_dir)
+            xxt_home = os.environ.get("XXT_HOME")
+            if xxt_home:  # 显式指定数据目录就只认它，避免和别的项目的 config.json 串用
+                config_dir = os.path.expanduser(xxt_home)
+            else:
+                candidates = [root_dir, pkg_dir, os.getcwd()]
+                config_dir = next(
+                    (os.path.expanduser(d) for d in candidates
+                     if os.path.exists(
+                         os.path.join(os.path.expanduser(d), "config.json"))),
+                    root_dir)
         self.config_dir = config_dir
         self.config_file = os.path.join(self.config_dir, "config.json")
         self.cookie_file = os.path.join(self.config_dir, "session_cookies.json")
@@ -454,13 +463,17 @@ class ChaoxingClient:
             try:
                 with open(self.config_file, encoding="utf-8") as f:
                     cfg = json.load(f)
-                return cfg.get("phone"), cfg.get("password")
+                phone, password = cfg.get("phone"), cfg.get("password")
+                # 手写 config.json 时手机号可能写成数字字面量（解析成 int），统一转字符串
+                return (str(phone).strip() if phone is not None else None,
+                        str(password) if password is not None else None)
             except Exception:
                 pass
         return None, None
 
     def _save_cookies(self) -> None:
         try:
+            os.makedirs(self.config_dir, exist_ok=True)  # XXT_HOME 可能还不存在
             cookies = {c.name: c.value for c in self.session.cookies}
             with open(self.cookie_file, "w", encoding="utf-8") as f:
                 json.dump(cookies, f)
@@ -511,7 +524,12 @@ class ChaoxingClient:
                 return AuthResult(True, "cookie 有效")
         except Exception:
             pass
-        res = self.login()
+        try:
+            res = self.login()
+        except Exception as e:  # 断网/证书错误/超时：别把异常抛给 MCP 工具层
+            return AuthResult(
+                False,
+                "自动登录请求失败：" + (" ".join(str(e).split())[:200]))
         if res.ok:
             return res
         return AuthResult(False, "未登录且自动登录失败：" + res.msg +
@@ -520,22 +538,29 @@ class ChaoxingClient:
     # ---------------- HTTP（登录态失效自动重登一次） ----------------
 
     def _is_login_redirect(self, resp: requests.Response) -> bool:
-        return any(marker in resp.url or marker in resp.text for marker in LOGIN_MARKERS)
+        # allow_redirects=False 的响应（如下载拿 302）body 可能为空，得看 Location
+        location = resp.headers.get("Location", "")
+        return any(marker in resp.url or marker in location
+                   or marker in resp.text for marker in LOGIN_MARKERS)
 
     def get(self, url: str, **kw) -> requests.Response:
         kw.setdefault("timeout", self.timeout)
         r = self.session.get(url, **kw)
         if self._is_login_redirect(r):
-            if self.ensure_login(force=True).ok:
-                r = self.session.get(url, **kw)
+            res = self.ensure_login(force=True)
+            if not res.ok:  # 重登失败就报错，别把登录页 HTML 当数据返回
+                raise RuntimeError("登录态失效且重新登录失败：" + res.msg)
+            r = self.session.get(url, **kw)
         return r
 
     def post(self, url: str, **kw) -> requests.Response:
         kw.setdefault("timeout", self.timeout)
         r = self.session.post(url, **kw)
         if self._is_login_redirect(r):
-            if self.ensure_login(force=True).ok:
-                r = self.session.post(url, **kw)
+            res = self.ensure_login(force=True)
+            if not res.ok:
+                raise RuntimeError("登录态失效且重新登录失败：" + res.msg)
+            r = self.session.post(url, **kw)
         return r
 
     # ---------------- 数据接口（返回结构化数据） ----------------
@@ -550,7 +575,10 @@ class ChaoxingClient:
         base = getattr(self, "_base_html", None) or self.get(URL_BASE).text
         m = (re.search(r'"fid"\s*:\s*"?(\d+)"?', base)
              or re.search(r"var fid = '(\d+)'", base))
-        fid = m.group(1) if m else "427"
+        if not m:   # 以前兜底成作者学校的 427，别人的账号会静默查空课程
+            raise RuntimeError(
+                "无法从 /base 页面解析 fid（登录态可能已失效或页面改版）")
+        fid = m.group(1)
         r = self.get(URL_COURSELIST, params={
             "courseType": 1, "courseFid": fid,
             "courseTeacherid": 0, "courseOrderBy": 0})

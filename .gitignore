@@ -11,6 +11,8 @@ dist/
 build/
 *.egg-info/
 .pytest_cache/
+# 测试里用 tempfile.gettempdir() 建的临时库；低完整性环境会回落到仓库根
+t_store_*.json
 
 # 探索/调试脚本
 _explore/

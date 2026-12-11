@@ -83,7 +83,10 @@ class Watcher:
         """
         events: list[Event] = []
         try:
-            self.client.ensure_login()
+            lg = self.client.ensure_login()
+            if not lg.ok:  # ensure_login 内部已兜异常，这里必须显式判结果
+                log.warning("登录保持失败：%s", lg.msg)
+                return events
         except Exception as e:
             log.warning("登录保持失败：%s", e)
             return events
