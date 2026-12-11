@@ -10,7 +10,16 @@ import functools
 import os
 from datetime import datetime, timedelta
 
-from mcp.server.fastmcp import FastMCP
+try:  # mcp 1.x
+    from mcp.server.fastmcp import FastMCP
+except ModuleNotFoundError:  # mcp 2.x 把 FastMCP 改名为 MCPServer，构造参数和 tool 装饰器不变
+    try:
+        from mcp.server.mcpserver import MCPServer as FastMCP
+    except ModuleNotFoundError as exc:
+        raise SystemExit(
+            "没有找到可用的 mcp 包，MCP 服务无法启动。先装依赖：pip install -r requirements.txt"
+            "（或 pip install \"mcp>=1.2\"）。原始错误：" + str(exc)
+        ) from None
 
 from .client import (ChaoxingClient, strip_tags, week_in_schedule, ms_to_date)
 from . import __version__

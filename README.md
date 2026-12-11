@@ -85,20 +85,48 @@ copy config.example.json config.json   # Linux: cp
 
 ## MCP 客户端配置
 
-三种写法任选其一：
+`command` 必须是**装了依赖的那个 python** 的绝对路径（Windows 上别写裸 `python`，PATH 里可能指向 Microsoft Store 的占位程序）。三种写法任选其一：
 
 ```jsonc
-// 1. 源码直接运行（clone 后免安装）
-{ "command": "python", "args": ["D:/path/to/xuexitong-cli/xuexitong_server.py"] }
+// 1. 源码直接运行（clone 后免安装，路径最不容易出错）
+{ "command": "D:/Python/python.exe", "args": ["D:/path/to/xuexitong-cli/xuexitong_server.py"] }
 
-// 2. 模块方式运行
-{ "command": "python", "args": ["-m", "xuexitong_mcp"], "cwd": "D:/path/to/xuexitong-cli" }
+// 2. 模块方式运行（需要 cwd 指向仓库根）
+{ "command": "D:/Python/python.exe", "args": ["-m", "xuexitong_mcp"], "cwd": "D:/path/to/xuexitong-cli" }
 
-// 3. pip install . 之后用命令名
+// 3. pip install . 之后用命令名（必须用装依赖那个环境里的命令）
 { "command": "xuexitong-mcp" }
 ```
 
-外层按客户端惯例包一层：ZCode 写在 `~/.zcode/cli/config.json` 的 `mcp.servers` 下，Claude Desktop 写在 `claude_desktop_config.json` 的 `mcpServers` 下。Windows 下 `command` 建议写 python 绝对路径（如 `D:/Python/python.exe`）。
+外层按客户端惯例包一层。ZCode 写在 `~/.zcode/cli/config.json` 的 `mcp.servers` 下；Claude Desktop 写在 `claude_desktop_config.json`、Cline 写在 `cline_mcp_settings.json`、Cursor 写在 `mcp.json`，都放在 `mcpServers` 下：
+
+```jsonc
+{
+  "mcpServers": {
+    "xuexitong": {
+      "command": "D:/Python/python.exe",
+      "args": ["D:/path/to/xuexitong-cli/xuexitong_server.py"],
+      "disabled": false
+    }
+  }
+}
+```
+
+### 连不上：`MCP error -32000: Connection closed`
+
+客户端启动子进程后对方立刻退出，它只会报这一句，真正的错误在 stderr 里被藏掉了。用配置里的同一条命令手动跑一遍就能看到原因：
+
+```bash
+D:/Python/python.exe D:/path/to/xuexitong-cli/xuexitong_server.py
+# 正常表现：没有任何输出、进程常驻；Ctrl+C 退出。确认没问题再回客户端点 Retry Connection
+```
+
+常见原因：
+
+- **用了没装依赖的 python**：`ModuleNotFoundError: No module named 'mcp'` → 在同一个 python 里 `pip install -r requirements.txt`
+- **mcp 2.x 配了旧代码**：`No module named 'mcp.server.fastmcp'` → 拉最新代码（已兼容 2.x），或在同一环境 `pip install "mcp<2"`
+- **裸 `python` 指向 Store 占位程序**：换成绝对路径
+- **缺 `config.json` 且没设环境变量**：服务能起来、连接正常，只是每次工具调用才报登录失败，不会表现为 Connection closed
 
 ## 学习通小助手（桌面常驻助手 v4.0）
 
