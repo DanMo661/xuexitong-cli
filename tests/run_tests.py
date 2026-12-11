@@ -343,7 +343,7 @@ def test_cached_schedule_freshness():
     fresh = make(now.strftime("%Y-%m-%dT%H:%M:%S"))
     stale = make((now - timedelta(hours=25)).strftime("%Y-%m-%dT%H:%M:%S"))
     nosaved = make(None)
-    missing = Path(tempfile.mkdtemp()) / "nope.json"
+    missing = Path(tempfile.gettempdir()) / f"nope_{os.getpid()}.json"  # 不建目录，免得在仓库根留 tmp*
     try:
         assert xcli._cached_schedule(max_age_h=24, path=fresh) is not None
         assert xcli._cached_schedule(max_age_h=24, path=stale) is None

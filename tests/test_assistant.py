@@ -3,6 +3,7 @@
 
 零网络依赖，直接运行：  python tests/test_assistant.py
 """
+import atexit
 import os
 import sys
 import tempfile
@@ -119,9 +120,21 @@ def test_classify_exam():
 
 # ---------------------------------------------------------------- Store 基线
 
+_STORE_CLEANUP: list[str] = []
+
+
 def _store() -> Store:
-    return Store(os.path.join(tempfile.gettempdir(),
-                              f"t_store_{os.getpid()}.json"))
+    """建一个临时状态库，进程退出时删掉。
+
+    低完整性环境（如 DSH 沙箱里的 venv python）写不进 %TEMP%，tempfile 会回落到
+    当前目录；不清理就会在仓库根留下 t_store_*.json。
+    """
+    path = os.path.join(tempfile.gettempdir(), f"t_store_{os.getpid()}.json")
+    if path not in _STORE_CLEANUP:
+        _STORE_CLEANUP.append(path)
+        atexit.register(
+            lambda p=path: os.path.exists(p) and os.remove(p))
+    return Store(path)
 
 
 def test_diff_hw_status():
