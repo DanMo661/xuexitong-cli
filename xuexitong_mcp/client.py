@@ -17,6 +17,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
+from typing import BinaryIO
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -170,6 +171,19 @@ def sanitize_filename(name: str, fallback: str = "download.bin") -> str:
     name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", name)
     name = " ".join(name.split())
     return (name or fallback)[:120]
+
+
+def _open_download(save_dir: str, filename: str) -> BinaryIO:
+    """独占创建下载文件，重名时在扩展名前加编号，避免并发下载互相覆盖。"""
+    name = sanitize_filename(filename)
+    stem, ext = os.path.splitext(name)
+    for index in range(1000):
+        candidate = name if index == 0 else f"{stem} ({index}){ext}"
+        try:
+            return open(os.path.join(save_dir, candidate), "xb")
+        except FileExistsError:
+            continue
+    raise FileExistsError("同名文件过多，请更换文件名或下载目录")
 
 
 def week_in_schedule(weeks_str: str, week: int) -> bool:
@@ -806,13 +820,12 @@ class ChaoxingClient:
                 if r2.status_code == 200:
                     cd = r2.headers.get("Content-Disposition", "")
                     fname = filename or parse_cd_filename(cd) or f"{data_id}.bin"
-                    path = os.path.join(save_dir, sanitize_filename(fname))
-                    with open(path, "wb") as f:
+                    with _open_download(save_dir, fname) as f:
                         for chunk in r2.iter_content(chunk_size=65536):
                             if chunk:
                                 f.write(chunk)
                                 total += len(chunk)
-                    return {"path": path, "size": total}
+                    return {"path": f.name, "size": total}
                 if _is_antispider_text(r2.text[:2000]):
                     raise RuntimeError(
                         "触发学习通反爬拦截（9010）：下载操作被要求人机验证。"
