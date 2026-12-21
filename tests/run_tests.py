@@ -112,6 +112,34 @@ def test_sanitize_filename():
     assert len(sanitize_filename("长" * 500)) <= 120
 
 
+def test_download_material_preserves_existing_files():
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from unittest.mock import MagicMock
+    from xuexitong_mcp.client import ChaoxingClient
+
+    client = MagicMock()
+    client.get.return_value.status_code = 302
+    client.get.return_value.headers = {"Location": "https://cdn.example.test/file"}
+    response = client.session.get.return_value.__enter__.return_value
+    response.status_code = 200
+    response.headers = {"Content-Disposition": 'attachment; filename="report_.pdf"'}
+    course = {"clazzid": 1, "cpi": 2, "courseid": 3}
+
+    with TemporaryDirectory() as folder:
+        original = Path(folder) / "report_.pdf"
+        original.write_bytes(b"original")
+        # 服务器文件名和用户指定的文件名清理后相同，已有编号也不能覆盖。
+        for i, filename in enumerate(("", "report?.pdf"), start=1):
+            response.iter_content.return_value = [b"part", b"", bytes([i])]
+            result = ChaoxingClient.download_material(client, course, 42, folder, filename)
+            assert original.read_bytes() == b"original"
+            assert result == {"path": str(Path(folder) / f"report_ ({i}).pdf"), "size": 5}
+        assert (Path(folder) / "report_ (1).pdf").read_bytes() == b"part\x01"
+        assert (Path(folder) / "report_ (2).pdf").read_bytes() == b"part\x02"
+        assert client.get.call_count == client.session.get.call_count == 2
+
+
 def test_week_in_schedule():
     assert week_in_schedule("1,2,3", 2)
     assert not week_in_schedule("1,2,3", 4)
