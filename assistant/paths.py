@@ -8,10 +8,13 @@ from pathlib import Path
 def find_root() -> Path:
     env = os.environ.get("XXT_HOME")
     if env:
-        return Path(env)
+        return Path(os.path.expanduser(env))
     if getattr(sys, "frozen", False):   # PyInstaller 打包形态
         return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parent.parent
+    root = Path(__file__).resolve().parent.parent
+    if any(p in ("site-packages", "dist-packages") for p in root.parts):
+        return Path.home() / ".xuexitong-cli"
+    return root
 
 
 ROOT = find_root()

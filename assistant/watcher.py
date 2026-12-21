@@ -96,9 +96,12 @@ class Watcher:
         # 缓存实锤），按 id 匹配会把毛概/电磁场整批踢出巡检范围
         sched_names: set[str] = set()
         active_cids: set[str] = set()
+        sched_ok = False
         try:
             sched = self.client.fetch_schedule_full(refresh=False)
-            if hasattr(self.store, "set_schedule") and sched.get("lessons"):
+            sched_ok = True
+            if hasattr(self.store, "set_schedule") and (
+                    sched.get("lessons") or sched.get("curriculum")):
                 self.store.set_schedule(sched)   # 回写落盘缓存供下次秒开
             for ls in sched.get("lessons", []):
                 n = (ls.get("name") or "").strip()
@@ -118,7 +121,7 @@ class Watcher:
             # 名字对上但课表没给 id 的课，用课程列表里的真实 id 补进活跃集
             active_cids |= {str(c["courseid"]) for c in courses
                             if _name_active(c)}
-        if active_cids:
+        if sched_ok or active_cids:
             self.store.set_active(active_cids)
 
         if full:
@@ -134,8 +137,8 @@ class Watcher:
             try:
                 # 全量扫的目的是给往年课建基线；非本学期课的事件只会
                 # 污染动态页和未读角标（"模拟电子技术基础"实锤）。
-                # 活跃集为空=课表没拉到，不过滤兜底
-                inactive = (full and active_cids
+                # 本学期真空课表（sched_ok=True 且 active_cids 为空）也不把历史课事件入线
+                inactive = (full and (sched_ok or bool(active_cids))
                             and str(c["courseid"]) not in active_cids)
                 self._record_events = not inactive
                 events += self._scan_course(c)
@@ -318,9 +321,17 @@ class Watcher:
         if courses is None:
             courses = self.client.fetch_courses()
         # 用户规矩：任务点以本学期为主——往年课（马原/高数/上学期网课）
-        # 不再扫不再喊"没上完"。课表锚点拿不到时保底全扫
-        active_ids = {k.split("|")[0] for k, _ in self.store.active_courses()}
-        if active_ids:
+        # 不再扫不再喊"没上完"。已同步课表但本学期真空课表时返回空列表，不退化扫历史课；
+        # 仅在从未同步课表且无活跃集时保底全扫。
+        sched_cache = self.store.get_schedule()
+        has_term_scope = bool(
+            (sched_cache and (sched_cache.get("saved_at")
+                              or sched_cache.get("curriculum")
+                              or sched_cache.get("lessons")))
+            or self.store.active_courses()
+        )
+        if has_term_scope:
+            active_ids = {k.split("|")[0] for k, _ in self.store.active_courses()}
             courses = [c for c in courses
                        if str(c["courseid"]) in active_ids]
         rows: list[dict] = []

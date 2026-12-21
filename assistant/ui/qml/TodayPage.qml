@@ -61,11 +61,11 @@ Item {
                 }
             }
 
-            // ---- 今日概览（白卡行：图标井 + 数字主文字跳出）----
+            // ---- 今日概览（卡片行：图标井 + 数字主文字跳出）----
             Rectangle {
                 visible: Bridge.dayTotal > 0 || Bridge.progressLeft > 0
                 width: parent.width; height: 40; radius: Ui.Theme.radiusMd
-                color: "#FFFFFF"
+                color: Ui.Theme.card
                 Row {
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.left: parent.left; anchors.leftMargin: 10
@@ -149,9 +149,9 @@ Item {
                         readonly property bool isCur: modelData.state === "current"
                         readonly property bool isPar: modelData.state === "parallel"
                         readonly property bool isDone: modelData.state === "done"
-                        // FLstyle：白卡无描边；状态 = 左缘 3px 竖条 + 文字/chip，
-                        // 不满染整卡（原蓝底+蓝边整卡换装废弃）
-                        color: "#FFFFFF"
+                        // FLstyle：无描边分层卡片；状态 = 左缘 3px 竖条 + 文字/chip，
+                        // 不满染整卡
+                        color: Ui.Theme.card
                         Rectangle {
                             visible: lessonCard.isCur || lessonCard.isPar
                             x: 0; width: 3
@@ -273,11 +273,11 @@ Item {
                 }
             }
 
-            // 空态（FLstyle：空态也是完整设计——图标井 + 粗标题 + 胶囊按钮）
+            // 空态（FLstyle：去重文案 + 热区收窄至胶囊按钮本身）
             Rectangle {
                 visible: Bridge.lessons.length === 0
-                width: parent.width; height: 92; radius: Ui.Theme.radiusLg
-                color: "#FFFFFF"
+                width: parent.width; height: 96; radius: Ui.Theme.radiusLg
+                color: Ui.Theme.card
                 Column {
                     anchors.centerIn: parent; spacing: 6
                     Item {
@@ -296,15 +296,17 @@ Item {
                     }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        text: Bridge.synced ? "今天没有课" : "课表还没同步好"
+                        text: Bridge.synced ? "今天没排课，自由安排" : "等待首次课表同步"
                         color: Ui.Theme.fg; font.pixelSize: Ui.Theme.fsTitle; font.weight: Font.DemiBold
                         font.family: Ui.Theme.fontFamily
                     }
                     Rectangle {
                         visible: Bridge.synced
                         width: hwBtnTxt.width + 24; height: 28; radius: 14
-                        color: Ui.Theme.track
+                        color: emptyHwHover.hovered ? Ui.Theme.well : Ui.Theme.track
+                        Behavior on color { ColorAnimation { duration: Ui.Theme.durFast } }
                         anchors.horizontalCenter: parent.horizontalCenter
+                        HoverHandler { id: emptyHwHover }
                         Text {
                             id: hwBtnTxt
                             anchors.centerIn: parent
@@ -312,6 +314,11 @@ Item {
                             color: Ui.Theme.primary; font.pixelSize: Ui.Theme.fsCap
                             font.weight: Font.Medium
                             font.family: Ui.Theme.fontFamily
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: page.jumpToHw()
                         }
                     }
                     Text {
@@ -322,10 +329,9 @@ Item {
                         font.family: Ui.Theme.fontFamily
                     }
                 }
-                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: page.jumpToHw() }
             }
 
-            // ---- 最近截止横幅（白卡 + 左缘紧迫度竖条）----
+            // ---- 最近截止横幅（卡片 + 左缘紧迫度竖条）----
             Rectangle {
                 // ddlRows 已按"待办在前"排序；首条是过期/未知就不出横幅
                 readonly property var first: {
@@ -338,7 +344,7 @@ Item {
                 }
                 visible: first !== null
                 width: parent.width; height: 48; radius: Ui.Theme.radiusLg
-                color: "#FFFFFF"
+                color: Ui.Theme.card
                 Rectangle {
                     x: 0; width: 3
                     anchors.top: parent.top; anchors.topMargin: 12
@@ -382,7 +388,7 @@ Item {
             Rectangle {
                 visible: Bridge.examSummary !== ""
                 width: parent.width; height: 48; radius: Ui.Theme.radiusLg
-                color: "#FFFFFF"
+                color: Ui.Theme.card
                 Rectangle {
                     x: 0; width: 3
                     anchors.top: parent.top; anchors.topMargin: 12

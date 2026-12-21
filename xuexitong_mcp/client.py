@@ -15,8 +15,11 @@ import html as html_mod
 import json
 import os
 import re
+import sys
+import tempfile
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import BinaryIO
 
 import requests
@@ -165,12 +168,109 @@ def _is_antispider_text(body: str) -> bool:
     return "9010" in t and "验证码" in t
 
 
+_WIN_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+
+def atomic_write_json(path, data, *, indent: int | None = None,
+                      ensure_ascii: bool = False) -> None:
+    """安全原子写 JSON：自动建父目录 + 同目录临时文件 + os.replace。"""
+    target = os.fspath(path)
+    parent = os.path.dirname(os.path.abspath(target))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=parent,
+            prefix=".tmp_", suffix=".json", delete=False
+        ) as f:
+            tmp_path = f.name
+            json.dump(data, f, ensure_ascii=ensure_ascii, indent=indent)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        os.replace(tmp_path, target)
+        tmp_path = None
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
+def resolve_data_dir() -> Path:
+    """统一解析用户数据目录：XXT_HOME > PyInstaller exe 目录 > 含 config.json 的候选目录 > 仓库根。
+
+    非 editable 安装在 site-packages/dist-packages 时绝不往包目录写数据，
+    无配置时回落到 ~/.xuexitong-cli。
+    """
+    xxt_home = os.environ.get("XXT_HOME")
+    if xxt_home:
+        return Path(os.path.expanduser(xxt_home))
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    pkg_dir = Path(__file__).resolve().parent
+    root_dir = pkg_dir.parent
+    in_site = any(p in ("site-packages", "dist-packages")
+                  for p in root_dir.parts)
+    cwd = Path(os.getcwd())
+    candidates = [cwd] if in_site else [root_dir, pkg_dir, cwd]
+    for d in candidates:
+        if (d / "config.json").exists():
+            return d
+    if in_site:
+        return Path.home() / ".xuexitong-cli"
+    return root_dir
+
+
 def sanitize_filename(name: str, fallback: str = "download.bin") -> str:
-    """把服务器给的文件名清理成安全的本地文件名（防路径穿越与非法字符）。"""
-    name = name.strip().strip(".").replace("..", "_")
-    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", name)
-    name = " ".join(name.split())
-    return (name or fallback)[:120]
+    """把服务器给的文件名清理成安全的本地文件名（防路径穿越、非法字符与保留设备名）。"""
+    raw = str(name or "").strip(" .").replace("..", "_")
+    raw = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", raw)
+    raw = " ".join(raw.split()).strip(" .")
+    if not raw:
+        raw = fallback
+    stem, ext = os.path.splitext(raw)
+    if len(ext) > 32:
+        stem, ext = raw, ""
+    ext = ext.rstrip(" .")
+    stem = stem.rstrip(" .")
+    if not stem:
+        stem, ext = os.path.splitext(fallback)
+    base_token = stem.split(".", 1)[0].strip().upper()
+    if base_token in _WIN_RESERVED_NAMES:
+        stem = "_" + stem
+    max_stem = max(1, 120 - len(ext))
+    if len(stem) > max_stem:
+        stem = stem[:max_stem].rstrip(" .") or "_"
+    result = (stem + ext).strip(" .")
+    return result or fallback
+
+
+def _read_preview_text(resp, max_bytes: int = 4096) -> str:
+    """流式响应下只按块读前 max_bytes 字节做反爬判定，避免 r.text 全量读入内存。"""
+    buf = bytearray()
+    try:
+        for chunk in resp.iter_content(chunk_size=1024):
+            if not chunk:
+                continue
+            need = max_bytes - len(buf)
+            if need <= 0:
+                break
+            buf.extend(chunk[:need])
+            if len(buf) >= max_bytes:
+                break
+    except Exception:
+        pass
+    enc = getattr(resp, "encoding", None) or "utf-8"
+    return bytes(buf).decode(enc, errors="replace")
 
 
 def _open_download(save_dir: str, filename: str) -> BinaryIO:
@@ -416,22 +516,7 @@ class ChaoxingClient:
                  phone: str | None = None, password: str | None = None,
                  timeout: float = TIMEOUT):
         if config_dir is None:
-            # 默认凭据目录（按优先级）：XXT_HOME 环境变量 > 仓库根目录
-            # （config.example.json 所在层）> 包目录 > 当前工作目录。
-            # 非 editable 的 `pip install .` 会把包复制进 site-packages，
-            # 前两层都找不到 config.json，用 XXT_HOME / cwd 兜底。
-            pkg_dir = os.path.dirname(os.path.abspath(__file__))
-            root_dir = os.path.dirname(pkg_dir)
-            xxt_home = os.environ.get("XXT_HOME")
-            if xxt_home:  # 显式指定数据目录就只认它，避免和别的项目的 config.json 串用
-                config_dir = os.path.expanduser(xxt_home)
-            else:
-                candidates = [root_dir, pkg_dir, os.getcwd()]
-                config_dir = next(
-                    (os.path.expanduser(d) for d in candidates
-                     if os.path.exists(
-                         os.path.join(os.path.expanduser(d), "config.json"))),
-                    root_dir)
+            config_dir = str(resolve_data_dir())
         self.config_dir = config_dir
         self.config_file = os.path.join(self.config_dir, "config.json")
         self.cookie_file = os.path.join(self.config_dir, "session_cookies.json")
@@ -459,13 +544,29 @@ class ChaoxingClient:
         adapter = HTTPAdapter(max_retries=retry)
         s.mount("https://", adapter)
         s.mount("http://", adapter)
-        if os.path.exists(self.cookie_file):
-            try:
-                with open(self.cookie_file, encoding="utf-8") as f:
-                    s.cookies.update(json.load(f))
-            except Exception:
-                pass
+        self._load_cookies(s)
         return s
+
+    def _load_cookies(self, session: requests.Session) -> None:
+        """从本地加载 cookie：支持保留 domain/path 的列表格式，并向下兼容旧版扁平字典。"""
+        if not os.path.exists(self.cookie_file):
+            return
+        try:
+            with open(self.cookie_file, encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, list):
+                for item in raw:
+                    if isinstance(item, dict) and item.get("name") is not None:
+                        session.cookies.set(
+                            str(item["name"]),
+                            "" if item.get("value") is None else str(item["value"]),
+                            domain=str(item.get("domain") or ""),
+                            path=str(item.get("path") or "/"),
+                        )
+            elif isinstance(raw, dict):
+                session.cookies.update(raw)
+        except Exception:
+            pass
 
     def _load_credentials(self) -> tuple[str | None, str | None]:
         """凭据来源：显式参数 > 环境变量 > config.json。"""
@@ -487,10 +588,12 @@ class ChaoxingClient:
 
     def _save_cookies(self) -> None:
         try:
-            os.makedirs(self.config_dir, exist_ok=True)  # XXT_HOME 可能还不存在
-            cookies = {c.name: c.value for c in self.session.cookies}
-            with open(self.cookie_file, "w", encoding="utf-8") as f:
-                json.dump(cookies, f)
+            cookies = [
+                {"name": c.name, "value": c.value,
+                 "domain": c.domain or "", "path": c.path or "/"}
+                for c in self.session.cookies
+            ]
+            atomic_write_json(self.cookie_file, cookies)
         except Exception:
             pass
 
@@ -522,6 +625,9 @@ class ChaoxingClient:
         except Exception:
             ok, msg = False, "登录响应异常: " + r.text[:120]
         if ok:
+            self._base_html = None
+            self._courses_cache = None
+            self._courses_cache_at = 0.0
             self._save_cookies()
             self._login_checked_at = time.time()
         return AuthResult(ok, msg)
@@ -682,17 +788,25 @@ class ChaoxingClient:
         if not refresh and self._sched_full_cache is not None \
                 and now - self._sched_full_cache_at < SCHEDULE_FULL_TTL:
             return self._sched_full_cache
-        cur = self.fetch_schedule()["curriculum"]
+        first_data = self.fetch_schedule()
+        cur = first_data["curriculum"]
+        cur_week = int(cur.get("realCurrentWeek") or cur.get("currentWeek") or 0)
         max_week = min(int(cur.get("maxWeek") or 25), 30)
         merged: dict[tuple, dict] = {}
         empty_streak = 0
+        seen_any = False
         for w in range(1, max_week + 1):
-            lessons = self.fetch_schedule(w)["lessons"]
+            if cur_week and w == cur_week:
+                lessons = first_data["lessons"]
+            else:
+                lessons = self.fetch_schedule(w)["lessons"]
             if not lessons:
-                empty_streak += 1
-                if empty_streak >= max_empty_streak:
-                    break
+                if seen_any:
+                    empty_streak += 1
+                    if empty_streak >= max_empty_streak:
+                        break
                 continue
+            seen_any = True
             empty_streak = 0
             for les in lessons:
                 key = (les.get("lessonId"), les.get("dayOfWeek"),
@@ -820,13 +934,22 @@ class ChaoxingClient:
                 if r2.status_code == 200:
                     cd = r2.headers.get("Content-Disposition", "")
                     fname = filename or parse_cd_filename(cd) or f"{data_id}.bin"
-                    with _open_download(save_dir, fname) as f:
-                        for chunk in r2.iter_content(chunk_size=65536):
-                            if chunk:
-                                f.write(chunk)
-                                total += len(chunk)
-                    return {"path": f.name, "size": total}
-                if _is_antispider_text(r2.text[:2000]):
+                    f = _open_download(save_dir, fname)
+                    saved_path = f.name
+                    try:
+                        with f:
+                            for chunk in r2.iter_content(chunk_size=65536):
+                                if chunk:
+                                    f.write(chunk)
+                                    total += len(chunk)
+                    except BaseException:
+                        try:
+                            os.remove(saved_path)
+                        except OSError:
+                            pass
+                        raise
+                    return {"path": saved_path, "size": total}
+                if _is_antispider_text(_read_preview_text(r2, 4096)):
                     raise RuntimeError(
                         "触发学习通反爬拦截（9010）：下载操作被要求人机验证。"
                         "解除方式：调用 fetch_antispider_captcha 取验证码图片，"
@@ -918,7 +1041,7 @@ class ChaoxingClient:
             courses = [found]
         else:
             courses = self.fetch_courses()
-        if only_courses:   # 空集=没拿到课表，别把看板过滤成全空
+        if only_courses is not None:   # None=不过滤；空集=本学期真空课表，不退化扫历史课
             courses = [c for c in courses
                        if any(k in c["name"] or c["name"] in k
                               for k in only_courses)]
@@ -968,7 +1091,7 @@ class ChaoxingClient:
         未开放章节功能的课记 error 而不是让整个看板失败）。
         stop_check 返回 True 时尽快中止（退出程序时用）。
         only_courses：课名集合（双向包含）——只查本学期课。"""
-        if only_courses:   # 空集=没拿到课表，别扫成全空
+        if only_courses is not None:   # None=不过滤；空集=本学期真空课表，不退化扫历史课
             courses = [c for c in self.fetch_courses()
                        if any(k in c["name"] or c["name"] in k
                               for k in only_courses)]

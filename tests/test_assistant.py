@@ -719,6 +719,159 @@ def test_cli_weekgrid_module_pure():
     assert render_week_grid([], color=None)  # 空态不炸
 
 
+# ---------------------------------------------------------------- P0/P1 回归测试
+
+def test_store_save_creates_parent_dir_atomically():
+    """X2 & X13 回归：Store.save 自动创建不存在的父目录且不留临时文件。"""
+    import tempfile as _tf
+    from pathlib import Path
+
+    with _tf.TemporaryDirectory() as tmp:
+        target = Path(tmp) / "nested" / "dir" / "store.json"
+        s = Store(str(target))
+        s.save()
+        assert target.exists()
+        assert not list(target.parent.glob(".tmp_*.json"))
+
+
+def test_autostart_enabled_uses_query_value_ex():
+    """X11 回归：autostart_enabled 直接读 QueryValueEx，不误调 QueryValue。"""
+    from unittest.mock import MagicMock, patch
+    from assistant.ui import detail
+
+    ctx = MagicMock()
+    ctx.__enter__.return_value = "KEY"
+    with patch.object(detail.winreg, "OpenKey", return_value=ctx), \
+         patch.object(detail.winreg, "QueryValueEx", return_value=('"pythonw" "app.py"', 1)), \
+         patch.object(detail.winreg, "QueryValue", side_effect=AssertionError("禁止调 QueryValue")):
+        assert detail.autostart_enabled() is True
+
+    with patch.object(detail.winreg, "OpenKey", return_value=ctx), \
+         patch.object(detail.winreg, "QueryValueEx", side_effect=FileNotFoundError):
+        assert detail.autostart_enabled() is False
+
+
+def test_active_course_names_and_empty_term_no_history_scan():
+    """X14 回归：未同步返回 None；已同步但本学期真空课表返回 set() 且不退化扫历史课。"""
+    from unittest.mock import MagicMock
+    from assistant.snapshot import active_course_names, deadline_items
+    from assistant.watcher import Watcher
+
+    empty_store = _store()
+    empty_store._data.pop("schedule_cache", None)
+    assert active_course_names(empty_store) is None
+
+    s = _store()
+    s.set_schedule({"curriculum": {"maxWeek": 20}, "lessons": []})
+    names = active_course_names(s)
+    assert names == set() and names is not None
+
+    # 空课表调用 deadline_items 应直接返回 [] 而不碰网络
+    cli = MagicMock()
+    cli.fetch_deadline_overview.side_effect = AssertionError("真空课表不应扫描历史课作业")
+    assert deadline_items(cli, only_courses=names) == []
+
+    # 空课表调用 Watcher.refresh_progress 应扫描 0 门历史课
+    s._data["courses"] = {"999|2": {"active": False}}
+    s._data.pop("progress_cache", None)
+    cli2 = MagicMock()
+    cli2.fetch_courses.return_value = [{"name": "往年课", "courseid": "999", "clazzid": "2"}]
+    cli2.fetch_chapters.side_effect = AssertionError("真空课表不应扫描历史课任务点")
+    w = Watcher(cli2, s, probe_download=False)
+    assert w.refresh_progress() is True
+    assert s.get_progress() == []
+
+
+def test_course_colors_wcag_and_dark_theme_switch():
+    """#16 回归：浅/深两套 12 色课程色板均过 WCAG AA 4.5:1，且 set_dark_theme 可切换。"""
+    from assistant.snapshot import (
+        COURSE_COLORS, COURSE_COLORS_DARK, course_color,
+        course_colors, set_course_colors, set_dark_theme,
+    )
+
+    def _lum(hex_c: str) -> float:
+        h = hex_c.lstrip("#")
+        r, g, b = (int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+        lin = lambda c: c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+        return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+
+    def _cr(a: str, b: str) -> float:
+        l1, l2 = sorted((_lum(a), _lum(b)), reverse=True)
+        return (l1 + 0.05) / (l2 + 0.05)
+
+    for bg, fg in COURSE_COLORS:
+        assert _cr(bg, fg) >= 4.5, (bg, fg, _cr(bg, fg))
+    for bg, fg in COURSE_COLORS_DARK:
+        assert _cr(bg, fg) >= 4.5, (bg, fg, _cr(bg, fg))
+
+    try:
+        set_dark_theme(False)
+        light_map = course_colors([{"name": "数图"}])
+        set_dark_theme(True)
+        dark_map = course_colors([{"name": "数图"}])
+        set_course_colors(dark_map)
+        assert light_map["数图"] != dark_map["数图"]
+        assert course_color("数图") == COURSE_COLORS_DARK[0]
+    finally:
+        set_dark_theme(False)
+        set_course_colors({})
+
+
+def test_detail_bridge_and_scan_worker_signals():
+    """X5, X6, X7, X9, X13 回归：DetailBridge 3 参 ignoreHw/失败不污染设置 + ScanWorker 信号与 exams_progress。"""
+    try:
+        from PySide6.QtCore import QCoreApplication
+    except ImportError:
+        return  # 无 PySide6 环境自动跳过 GUI 桥测试
+
+    from pathlib import Path
+    from unittest.mock import MagicMock
+    from assistant.app import QML_DIR, ScanWorker
+    from assistant.ui.detail_bridge import DetailBridge
+
+    _app = QCoreApplication.instance() or QCoreApplication([])
+    assert QML_DIR.exists() and (QML_DIR / "Main.qml").exists()
+
+    # X5 + X13: ignoreHw 3 参 + saveSettings 失败不污染 _settings
+    db = DetailBridge(
+        settings={"theme": "auto", "dnd": ""},
+        save_cb=lambda d: (False, "格式错") if d.get("dnd") == "bad" else (True, "已保存"),
+    )
+    got_ig = []
+    db.hwIgnoreRequested.connect(lambda c, t, u: got_ig.append((c, t, u)))
+    db.ignoreHw("课A", "作业1", "https://x/1")
+    db.ignoreHw("课A", "作业2")
+    assert got_ig == [("课A", "作业1", "https://x/1"), ("课A", "作业2", "")]
+
+    applied = []
+    db.settingsApplied.connect(lambda msg, ok: applied.append((msg, ok)))
+    db.saveSettings({"dnd": "bad", "theme": "dark"})
+    assert db.settings["dnd"] == "" and db.settings["theme"] == "auto"
+    assert applied[-1] == ("格式错", False)
+    db.saveSettings({"dnd": "", "theme": "dark"})
+    assert db.settings["dnd"] == "" and db.settings["theme"] == "dark"
+    assert applied[-1] == ("已保存", True)
+
+    # X6 + X7: ScanWorker.snapshot_ready(dict, bool) + exams_progress 顺序刷考试与任务点
+    s = _store()
+    cli = MagicMock()
+    cli.fetch_exams.return_value = []
+    cli.fetch_deadline_overview.return_value = []
+    w = ScanWorker(cli, s, MagicMock(), {})
+    w.watcher.scan_once = MagicMock(return_value=[])
+    w.watcher.refresh_progress = MagicMock(return_value=True)
+    snaps = []
+    w.snapshot_ready.connect(lambda snap, force: snaps.append((isinstance(snap, dict), force)))
+    w._scan_inner(False)
+    assert snaps == [(True, False), (True, True)], snaps
+
+    extras = []
+    w.extras_ready.connect(lambda k, ok: extras.append((k, ok)))
+    w._on_extras_request("exams_progress")
+    assert cli.fetch_exams.called and w.watcher.refresh_progress.called
+    assert extras == [("exams_progress", True)]
+
+
 # ----------------------------------------------------------------
 
 def run_all() -> int:

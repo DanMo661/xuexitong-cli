@@ -9,6 +9,7 @@ Item {
     signal openDetail()
     // 右键菜单当前指向的卡（菜单项要用它的 url/course/title）
     property var menuCard: null
+    function closeMenu() { hwMenu.visible = false }
 
     // 待办数（过期/截止未知不算，它们已沉底淡化）
     readonly property int pendingCount: {
@@ -87,7 +88,7 @@ Item {
                     readonly property real endOpacity:
                         (modelData.urgency === "expired"
                          || modelData.urgency === "unknown") ? 0.62 : 1
-                    color: "#FFFFFF"
+                    color: Ui.Theme.card
                     readonly property color urgencyColor:
                         modelData.urgency === "high" ? Ui.Theme.danger
                         : modelData.urgency === "mid" ? Ui.Theme.warn
@@ -214,7 +215,7 @@ Item {
             Rectangle {
                 visible: Bridge.ddlRows.length === 0
                 width: parent.width; height: 88; radius: Ui.Theme.radiusLg
-                color: "#FFFFFF"
+                color: Ui.Theme.card
                 Column {
                     anchors.centerIn: parent; spacing: 6
                     Item {

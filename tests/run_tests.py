@@ -419,6 +419,290 @@ def test_json_output_format():
     assert data[0]["name"] == "电磁场与微波技术"     # ensure_ascii=False
 
 
+# ---------------------------------------------------------------- P0/P1 回归测试
+
+def test_atomic_write_json_and_cookies_domain_roundtrip():
+    """X2 回归：原子写盘自动建父目录；Cookie 保留 domain/path 且向下兼容旧扁平字典。"""
+    import json as _json
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from xuexitong_mcp.client import ChaoxingClient, atomic_write_json
+
+    with TemporaryDirectory() as tmp:
+        nested = Path(tmp) / "a" / "b" / "data.json"
+        atomic_write_json(nested, {"k": "值"}, indent=1)
+        assert _json.loads(nested.read_text(encoding="utf-8")) == {"k": "值"}
+        assert not list(nested.parent.glob(".tmp_*.json"))
+
+        # 同名 cookie 跨不同 domain 必须分别保留，不能互相覆盖
+        cli = ChaoxingClient(config_dir=str(Path(tmp) / "c1"))
+        cli.session.cookies.set("JSESSIONID", "v_mooc", domain="mooc1.chaoxing.com", path="/")
+        cli.session.cookies.set("JSESSIONID", "v_notice", domain="notice.chaoxing.com", path="/pc")
+        cli._save_cookies()
+        saved = _json.loads(Path(cli.cookie_file).read_text(encoding="utf-8"))
+        assert isinstance(saved, list) and len(saved) == 2
+
+        cli2 = ChaoxingClient(config_dir=str(Path(tmp) / "c1"))
+        pairs = {(c.name, c.value, c.domain, c.path) for c in cli2.session.cookies}
+        assert ("JSESSIONID", "v_mooc", "mooc1.chaoxing.com", "/") in pairs
+        assert ("JSESSIONID", "v_notice", "notice.chaoxing.com", "/pc") in pairs
+
+        # 向下兼容旧版扁平 {name: value} cookie 文件
+        legacy_dir = Path(tmp) / "legacy"
+        legacy_dir.mkdir()
+        (legacy_dir / "session_cookies.json").write_text(
+            _json.dumps({"UID": "12345", "fid": "427"}), encoding="utf-8")
+        cli3 = ChaoxingClient(config_dir=str(legacy_dir))
+        assert cli3.session.cookies.get("UID") == "12345"
+        assert cli3.session.cookies.get("fid") == "427"
+
+
+def test_sanitize_filename_ext_and_windows_reserved():
+    """X10 回归：截断保留扩展名、去尾部空格/点、Windows 保留设备名加前缀 _。"""
+    long_pdf = sanitize_filename("a" * 200 + ".pdf")
+    assert len(long_pdf) <= 120 and long_pdf.endswith(".pdf")
+    spaced = sanitize_filename("a" * 115 + "   b.pdf")
+    assert len(spaced) <= 120 and spaced.endswith(".pdf") and not spaced[:-4].endswith(" ")
+    assert sanitize_filename("report . ") == "report"
+    for bad in ("CON", "prn", "AUX.txt", "nul.pdf", "COM1.tar.gz", "lpt9"):
+        cleaned = sanitize_filename(bad)
+        assert cleaned.startswith("_"), (bad, cleaned)
+
+
+def test_download_material_cleans_partial_and_streams_non200():
+    """X10 回归：流式写入异常删除半截文件；非 200 不调 r2.text 全量读内存。"""
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from unittest.mock import MagicMock, PropertyMock
+    from xuexitong_mcp.client import ChaoxingClient
+
+    course = {"clazzid": 1, "cpi": 2, "courseid": 3}
+
+    # 1) 流式写入中途抛错 → 删除半截文件
+    client = MagicMock()
+    client.get.return_value.status_code = 302
+    client.get.return_value.headers = {"Location": "https://cdn.example.test/file"}
+    resp = client.session.get.return_value.__enter__.return_value
+    resp.status_code = 200
+    resp.headers = {"Content-Disposition": 'attachment; filename="broken.bin"'}
+
+    def _boom(**_kw):
+        yield b"partial"
+        raise ConnectionError("network drop")
+
+    resp.iter_content.side_effect = _boom
+    with TemporaryDirectory() as folder:
+        try:
+            ChaoxingClient.download_material(client, course, 1, folder)
+            raise AssertionError("应向上抛出 ConnectionError")
+        except ConnectionError:
+            pass
+        assert list(Path(folder).iterdir()) == []
+
+    # 2) 非 200 响应只读前 4KB 判反爬，不触碰 .text 属性
+    client2 = MagicMock()
+    client2.get.return_value.status_code = 302
+    client2.get.return_value.headers = {"Location": "https://cdn.example.test/file"}
+    resp2 = MagicMock()
+    resp2.status_code = 202
+    resp2.encoding = "utf-8"
+    type(resp2).text = PropertyMock(side_effect=AssertionError("禁止访问 r2.text"))
+    resp2.iter_content.return_value = ["错误 9010 请输入验证码".encode("utf-8")]
+    client2.session.get.return_value.__enter__.return_value = resp2
+    with TemporaryDirectory() as folder:
+        try:
+            ChaoxingClient.download_material(client2, course, 1, folder)
+            raise AssertionError("应识别 9010 反爬拦截")
+        except RuntimeError as e:
+            assert "9010" in str(e)
+
+
+def test_fetch_schedule_full_week5_start_and_reuse_current_week():
+    """X14 回归：第 5 周才开课不提前止损；复用首次拉取的当前周不发重复请求。"""
+    from xuexitong_mcp.client import ChaoxingClient
+
+    cli = ChaoxingClient.__new__(ChaoxingClient)
+    cli._sched_full_cache = None
+    cli._sched_full_cache_at = 0.0
+    calls = []
+
+    def fake_fetch(week=None):
+        calls.append(week)
+        cur = {"maxWeek": 16, "realCurrentWeek": 5}
+        if week is None or week == 5:
+            return {"curriculum": cur, "lessons": [
+                {"lessonId": 1, "dayOfWeek": 1, "beginNumber": 1, "length": 2,
+                 "location": "北305", "teacherName": "张", "name": "后期实训"}]}
+        return {"curriculum": cur, "lessons": []}
+
+    cli.fetch_schedule = fake_fetch
+    res = cli.fetch_schedule_full(refresh=True, max_empty_streak=4)
+    assert len(res["lessons"]) == 1
+    assert res["lessons"][0]["weeks"] == "5"
+    # None 拉过第 5 周，循环到 week=5 不应再次请求；且收集到课后连空 4 周(6..9)即止损
+    assert 5 not in calls
+    assert calls == [None, 1, 2, 3, 4, 6, 7, 8, 9], calls
+
+
+def test_login_clears_base_html_and_only_courses_empty_set():
+    """X14 回归：重登清空 _base_html；only_courses=set() 不退化扫描历史课程。"""
+    from unittest.mock import MagicMock
+    from xuexitong_mcp.client import ChaoxingClient
+
+    cli = ChaoxingClient.__new__(ChaoxingClient)
+    cli._explicit_phone = "13800138000"
+    cli._explicit_password = "secret"
+    cli._base_html = "stale_base"
+    cli._courses_cache = [{"name": "旧课"}]
+    cli._courses_cache_at = 1e12
+    cli._login_checked_at = 0.0
+    cli.timeout = 5.0
+    cli._save_cookies = lambda: None
+    cli.session = MagicMock()
+    cli.session.post.return_value.json.return_value = {"status": True}
+    res = cli.login()
+    assert res.ok and cli._base_html is None and cli._courses_cache is None
+
+    # only_courses=set()：必须扫描 0 门历史课
+    cli.fetch_courses = lambda: [{"name": "往年模电", "courseid": "1", "clazzid": "1", "cpi": "1"}]
+    cli.fetch_homework = MagicMock(side_effect=AssertionError("真空课表不应拉历史课作业"))
+    cli.fetch_chapters = MagicMock(side_effect=AssertionError("真空课表不应拉历史课章节"))
+    assert cli.fetch_deadline_overview(only_courses=set()) == []
+    assert cli.fetch_progress_overview(only_courses=set()) == []
+
+
+def test_server_homework_detail_deadline_and_param_validation():
+    """X8 & X14 回归：未截止作业不误标已截止；负数/非法参数直接报错不碰网。"""
+    from unittest.mock import MagicMock, patch
+    from xuexitong_mcp import server
+
+    # 参数校验应先于 ensure_login
+    fake_cli = MagicMock()
+    fake_cli.ensure_login.side_effect = AssertionError("非法参数不应触发登录")
+    with patch.object(server, "_client", return_value=fake_cli):
+        assert "参数错误" in server.get_schedule(week=-1)
+        assert "参数错误" in server.find_materials("数图", "实验", max_depth=0)
+        assert "参数错误" in server.list_notices(limit=-5)
+        assert "参数错误" in server.get_homework_deadlines(horizon_days=0)
+        assert "参数错误" in server.get_homework_detail("数图", index=0)
+
+    # 未截止 vs 已截止文案
+    now = datetime.now()
+    future_str = (now + timedelta(days=5)).strftime("%m-%d %H:%M")
+    past_str = (now - timedelta(days=5)).strftime("%m-%d %H:%M")
+    cli2 = MagicMock()
+    cli2.ensure_login.return_value = MagicMock(ok=True, msg="ok")
+    cli2.find_course.return_value = {"name": "数字信号"}
+    with patch.object(server, "_client", return_value=cli2):
+        cli2.fetch_homework_detail.return_value = {
+            "title": "未截止作业", "status": "未提交", "question_count": 2,
+            "full_score": 100, "start_time": past_str, "deadline": future_str, "score": None,
+        }
+        out_future = server.get_homework_detail("数字信号", 1)
+        assert "（已截止）" not in out_future, out_future
+
+        cli2.fetch_homework_detail.return_value = {
+            "title": "已过期作业", "status": "已截止", "question_count": 2,
+            "full_score": 100, "start_time": past_str, "deadline": past_str, "score": None,
+        }
+        out_past = server.get_homework_detail("数字信号", 2)
+        assert "（已截止）" in out_past, out_past
+
+
+def test_cli_color_safety_and_ansi_width():
+    """X3 & X4 回归：_c 容错空/未知样式；_w 剥离 ANSI + 组合字符；_hw_ls_lines 彩色对齐。"""
+    from xuexitong_mcp import cli as xcli
+
+    old = xcli._COLOR
+    xcli._COLOR = True
+    try:
+        assert xcli._c("📁", "") == "📁"
+        assert xcli._c("test", "nonexistent") == "test"
+        colored = xcli._c("已过期", "red")
+        assert xcli._w(colored) == 6
+        amber = xcli._c("未提交", "yellow")
+        assert xcli._w(amber) == 6
+        assert xcli._w("e\u0301") == 1   # combining acute accent 宽度为 0
+        lines = xcli._hw_ls_lines({"items": [
+            {"index": 1, "title": "实验一", "status": "已截止(未交)"},
+            {"index": 2, "title": "实验二", "status": "已完成"},
+        ]})
+        assert not lines[1].endswith(" \033[0m")
+        assert xcli._w(lines[0]) <= 56
+        assert "已截止(未交)" in lines[1]
+        # 含 ANSI 着色时两行到状态前的显示列位置严格一致
+        assert xcli._w(lines[1][:lines[1].index("已截止(未交)")]) == \
+            xcli._w(lines[0][:lines[0].index("状态")])
+    finally:
+        xcli._COLOR = old
+
+
+def test_cli_xxt_home_week_and_materials_download():
+    """X9, X12, X14 回归：XXT_HOME 生效、cmd_week 错周次先验参、materials 显路径、download 跳过文件夹。"""
+    import io
+    import json as _json
+    from contextlib import redirect_stdout, redirect_stderr
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from unittest.mock import MagicMock, patch
+    from xuexitong_mcp import cli as xcli
+
+    # X9 & #15: XXT_HOME + 环境变量凭据被 cmd_status 识别
+    with TemporaryDirectory() as tmp:
+        env_patch = {"XXT_HOME": tmp, "CHAOXING_PHONE": "13800000000", "CHAOXING_PASSWORD": "pw"}
+        with patch.dict(os.environ, env_patch, clear=False):
+            assert xcli._data_dir() == Path(tmp)
+            buf = io.StringIO()
+            args = xcli.build_parser().parse_args(["status", "--json"])
+            with redirect_stdout(buf):
+                rc = xcli.cmd_status(args)
+            assert rc == 0
+            info = _json.loads(buf.getvalue())
+            assert info["root"] == tmp and info["xxt_home"] == tmp
+            assert info["env_credentials"] is True
+
+    # X14: cmd_week week<=0 应先于登录返回退出码 1
+    with patch.object(xcli, "_client", side_effect=AssertionError("不应触发登录")):
+        err = io.StringIO()
+        args = xcli.build_parser().parse_args(["week", "0"])
+        with redirect_stderr(err):
+            assert xcli.cmd_week(args) == 1
+
+    # X12: materials --find 展示完整 path 且彩色下遇 afolder 不崩
+    fake_cli = MagicMock()
+    fake_cli.ensure_login.return_value = MagicMock(ok=True)
+    fake_cli.find_course.return_value = {"name": "数图"}
+    fake_cli.fetch_materials_recursive.return_value = [
+        {"type": "afolder", "name": "Lab", "path": "课件/Lab", "data_id": 10},
+        {"type": "pdf", "name": "Lab1.pdf", "path": "课件/Lab/Lab1.pdf", "data_id": 11},
+    ]
+    old = xcli._COLOR
+    xcli._COLOR = True
+    try:
+        buf = io.StringIO()
+        args = xcli.build_parser().parse_args(["materials", "数图", "--find", "lab"])
+        with patch.object(xcli, "_client", return_value=fake_cli), redirect_stdout(buf):
+            assert xcli.cmd_materials(args) == 0
+        out = buf.getvalue()
+        assert "课件/Lab/Lab1.pdf" in out and "课件/Lab" in out
+    finally:
+        xcli._COLOR = old
+
+    # X12: download --find 跳过 afolder 且不分大小写匹配 path/name
+    dl_calls = []
+    def fake_try_dl(cli, c, did, save, name, code=""):
+        dl_calls.append((did, name))
+        return {"path": name, "size": 2048}
+
+    buf = io.StringIO()
+    args = xcli.build_parser().parse_args(["download", "数图", "--find", "LAB"])
+    with patch.object(xcli, "_client", return_value=fake_cli), \
+         patch.object(xcli, "_try_download", side_effect=fake_try_dl), \
+         redirect_stdout(buf):
+        assert xcli.cmd_download(args) == 0
+    assert dl_calls == [(11, "Lab1.pdf")], dl_calls
+
+
 def run_all() -> int:
     """零依赖测试运行器。"""
     failed = 0

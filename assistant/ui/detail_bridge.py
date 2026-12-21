@@ -13,7 +13,8 @@ class DetailBridge(QObject):
     examsChanged = Signal()           # 考试看板（含任务点进度区）
     noticesChanged = Signal()         # 通知中心列表
     tabRequested = Signal(int)        # python → QML：打开时落到指定页
-    settingsApplied = Signal(str)     # python → QML：保存结果提示文案
+    settingsApplied = Signal(str, bool)  # python → QML：提示文案, 是否成功
+    settingsChanged = Signal()        # 保存成功后同步 settings 属性
     refreshingChanged = Signal()      # 手动刷新进行中（⟳ 旋转反馈）
     hwOpenRequested = Signal(str, str, str)   # url, course, title → app
     hwIgnoreRequested = Signal(str, str, str)  # course, title, url → app
@@ -121,7 +122,7 @@ class DetailBridge(QObject):
     @Property(int, notify=ignoredChanged)
     def hwIgnored(self): return self._ignored_hw
 
-    @Property("QVariantMap", constant=True)
+    @Property("QVariantMap", notify=settingsChanged)
     def settings(self): return self._settings
 
     # ---------- QML → Python ----------
@@ -133,9 +134,12 @@ class DetailBridge(QObject):
             "theme", "scan_interval_min", "toast_enabled", "dnd",
             "autostart", "email_enabled", "email_to", "smtp_host",
             "smtp_user", "smtp_pass") if k in vals})
-        ok, msg = self._save_cb(merged)
-        self._settings = merged
-        self.settingsApplied.emit(msg or ("已保存" if ok else "保存失败"))
+        res = self._save_cb(merged)
+        ok, msg = res if isinstance(res, tuple) else (bool(res), "")
+        if ok:
+            self._settings = merged
+            self.settingsChanged.emit()
+        self.settingsApplied.emit(msg or ("已保存" if ok else "保存失败"), bool(ok))
 
     @Slot()
     def refreshHw(self) -> None:
@@ -156,8 +160,9 @@ class DetailBridge(QObject):
         self.hwOpenRequested.emit(url, course, title)
 
     @Slot(str, str)
-    def ignoreHw(self, course: str, title: str) -> None:
-        self.hwIgnoreRequested.emit(course, title)
+    @Slot(str, str, str)
+    def ignoreHw(self, course: str, title: str, url: str = "") -> None:
+        self.hwIgnoreRequested.emit(course, title, url)
 
     @Slot()
     def unignoreAll(self) -> None:

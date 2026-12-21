@@ -30,7 +30,7 @@ except ImportError as _err_1x:
 
 try:
     from .client import (ChaoxingClient, strip_tags, week_in_schedule,
-                         ms_to_date, sanitize_filename)
+                         ms_to_date, nearest_datetime_for, sanitize_filename)
 except ImportError as _err_dep:
     raise SystemExit(
         "MCP 服务缺少运行依赖，无法启动。\n"
@@ -114,7 +114,11 @@ def get_schedule(week: int = 0) -> str:
     周次区间；首次需逐周拉取，稍慢，结果缓存 10 分钟）；传周数（如 3）
     只返回第 3 周的课，并给出每个安排的真实日期。
     星期按服务端协议"周一=1"解释（用下发 day 字段交叉验证过）。"""
-    week = max(0, min(int(week or 0), 60))  # 防极端入参让日期加法溢出
+    if int(week) < 0:
+        return "参数错误：week 不能为负数（传 0 或不传看全学期，正整数看指定周）"
+    if int(week) > 60:
+        return "参数错误：week 超出合理范围（0-60）"
+    week = int(week)
     s = _client()
     lg = s.ensure_login()
     if not lg.ok:
@@ -256,6 +260,8 @@ def list_materials(course: str, folder_data_id: int = 0, folder_enc: str = "") -
 def find_materials(course: str, keyword: str, max_depth: int = 2) -> str:
     """在课程资料区按关键词递归搜索文件/文件夹名（不分大小写），
     最多下钻 max_depth 层。返回相对路径与下载提示，省去一层层翻文件夹。"""
+    if int(max_depth) < 1:
+        return "参数错误：max_depth 至少为 1"
     s = _client()
     lg = s.ensure_login()
     if not lg.ok:
@@ -264,7 +270,7 @@ def find_materials(course: str, keyword: str, max_depth: int = 2) -> str:
         found = s.find_course(course)
         if not found:
             return f"未找到包含「{course}」的课程，请用 list_courses 查看课名"
-        hits = s.fetch_materials_recursive(found, keyword, max(1, max_depth))
+        hits = s.fetch_materials_recursive(found, keyword, int(max_depth))
     except Exception as e:
         return f"搜索资料失败: {_fmt(e)}"
     lines = [f"《{found['name']}》资料区搜索「{keyword}」: 命中 {len(hits)} 项"]
@@ -332,6 +338,8 @@ def list_homework(course: str) -> str:
 def get_homework_detail(course: str, index: int) -> str:
     """查询单份作业的详情：题量 / 满分 / 作答起止时间（含截止时间）/ 得分。
     course 为课名关键词；index 为 list_homework 返回的作业序号（从 1 起）。"""
+    if int(index) < 1:
+        return "参数错误：index 从 1 开始，请先调用 list_homework 查看有效序号"
     s = _client()
     lg = s.ensure_login()
     if not lg.ok:
@@ -340,7 +348,7 @@ def get_homework_detail(course: str, index: int) -> str:
         found = s.find_course(course)
         if not found:
             return f"未找到包含「{course}」的课程，请用 list_courses 查看课名"
-        d = s.fetch_homework_detail(found, index)
+        d = s.fetch_homework_detail(found, int(index))
     except IndexError as e:
         return str(e) + "，请先调用 list_homework 查看有效序号"
     except Exception as e:
@@ -352,8 +360,14 @@ def get_homework_detail(course: str, index: int) -> str:
     if d["full_score"] is not None:
         lines.append(f"满分: {d['full_score']}")
     if d["start_time"] or d["deadline"]:
+        expired_tag = ""
+        if d["deadline"]:
+            now = datetime.now()
+            dl_dt = nearest_datetime_for(d["deadline"], now.date())
+            if dl_dt is not None and dl_dt < now:
+                expired_tag = "（已截止）"
         lines.append(f"作答时间: {d['start_time'] or '?'} 至 {d['deadline'] or '?'}"
-                     + ("（已截止）" if d["deadline"] else ""))
+                     + expired_tag)
     if d["score"] is not None:
         lines.append(f"得分: {d['score']}")
     return "\n".join(lines)
@@ -365,12 +379,14 @@ def get_homework_deadlines(course: str = "", horizon_days: int = 90) -> str:
     逐份取截止时间，按「未来（近→远）→ 已过期 → 截止未知」排序。
     已完成/已提交（待批阅）的不计入；horizon_days 只看未来 N 天内截止的。
     需要逐份请求详情页，课程多时耗时较长。"""
+    if int(horizon_days) < 1:
+        return "参数错误：horizon_days 至少为 1"
     s = _client()
     lg = s.ensure_login()
     if not lg.ok:
         return lg.msg
     try:
-        rows = s.fetch_deadline_overview(course or None, horizon_days)
+        rows = s.fetch_deadline_overview(course or None, int(horizon_days))
     except Exception as e:
         return f"查询截止看板失败: {_fmt(e)}"
     today = datetime.now().date()
@@ -476,7 +492,9 @@ def list_notices(unread_only: bool = False, limit: int = 20, keyword: str = "") 
     keyword 在客户端按标题+正文过滤（搜索范围=最近约 100 条，服务端
     不支持关键词参数）；unread_only=True 只看未读；limit 控制返回条数
     （每条含标题/发送人/时间/正文摘要，摘要 160 字）。"""
-    limit = max(1, min(int(limit or 20), 100))  # 负数会被当成倒数切片，先夹住
+    if int(limit) < 1:
+        return "参数错误：limit 至少为 1"
+    limit = min(int(limit), 100)
     s = _client()
     lg = s.ensure_login()
     if not lg.ok:

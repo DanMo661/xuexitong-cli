@@ -10,7 +10,7 @@ SETTINGS_FILE = os.path.join(ROOT, "settings.json")
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APP_REG_NAME = "XuexitongAssistant"
 
-DEFAULTS = {"theme": "light", "scan_interval_min": 30,
+DEFAULTS = {"theme": "auto", "scan_interval_min": 30,
             "dnd": "23:00-07:30", "toast_enabled": True,
             "email_enabled": False, "autostart": False,
             "smtp_host": "", "smtp_user": "", "smtp_pass": "",
@@ -28,15 +28,15 @@ def load_settings() -> dict:
 
 
 def save_settings(d: dict) -> None:
-    with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
-        json.dump(d, f, ensure_ascii=False, indent=1)
+    from xuexitong_mcp.client import atomic_write_json
+    atomic_write_json(SETTINGS_FILE, d, indent=1)
 
 
 def autostart_enabled() -> bool:
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
-            return winreg.QueryValueEx(k, APP_REG_NAME)[0] if \
-                winreg.QueryValue(k, APP_REG_NAME) else True
+            val, _ = winreg.QueryValueEx(k, APP_REG_NAME)
+            return bool(val)
     except OSError:
         return False
 

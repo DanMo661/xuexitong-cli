@@ -42,17 +42,27 @@ from assistant.snapshot import (active_course_names,  # noqa: E402
                                 build_snapshot, deadline_items,
                                 ddl_view, exam_summary, exams_view,
                                 notices_view, parse_exam_rows,
-                                progress_view, week_grid)
+                                progress_view, set_dark_theme, week_grid)
 from assistant.store import Store  # noqa: E402
 from assistant.watcher import Watcher  # noqa: E402
 from assistant.ui.bridge import Bridge  # noqa: E402
 from assistant.ui.detail import load_settings, save_settings  # noqa: E402
 from assistant.ui.detail_bridge import DetailBridge  # noqa: E402
-from xuexitong_mcp.client import ChaoxingClient  # noqa: E402
+from assistant.ui.theme import system_prefers_dark  # noqa: E402
+from xuexitong_mcp.client import ChaoxingClient, atomic_write_json  # noqa: E402
 
 log = logging.getLogger("app")
 LOCK_NAME = "xuexitong-assistant-singleton"
-QML_DIR = ROOT / "assistant" / "ui" / "qml"
+
+
+def _find_qml_dir() -> Path:
+    """定位 QML 资源目录：与用户数据目录 ROOT 彻底解耦（兼容 XXT_HOME 与 PyInstaller）。"""
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS) / "assistant" / "ui" / "qml"
+    return Path(__file__).resolve().parent / "ui" / "qml"
+
+
+QML_DIR = _find_qml_dir()
 
 FULL_SCAN_HOURS = 20   # 每天最多 1 次全量基线重扫（距上次 >20h 才做）
 
@@ -90,10 +100,10 @@ def tray_icon(color: str = "#1B6FD8") -> QIcon:
     pm.fill(Qt.transparent)
     qp = QPainter(pm)
     qp.setRenderHint(QPainter.Antialiasing)
-    # 花形 seal：8 点圆周 + 每段 Q 曲线（控制点在外鼓半径上）
+    # 花形 seal：8 点圆周 + 每段 Q 曲线（bulge=1.26 与 QML Logo 同形）
     cx = cy = 32.0
-    r = 22.0
-    bulge = 1.14
+    bulge = 1.26
+    r = 28.0 / bulge
     n = 8
     pts = []
     for i in range(n):
@@ -111,12 +121,20 @@ def tray_icon(color: str = "#1B6FD8") -> QIcon:
     qp.setPen(Qt.NoPen)
     qp.setBrush(QColor(color))
     qp.drawPath(path)
-    # 学仕帽：菱形帽板 + 横帽檐 + 中心流苏（白色，与 Glyphs kindCap 同构）
+    # 扁菱形学士帽 + 分离弧形帽筒 + 右侧垂落流苏（与 Glyphs kindCap 同构）
     qp.setBrush(QColor("white"))
-    qp.drawPolygon(QPolygonF([QPointF(32, 15), QPointF(46, 25),
-                              QPointF(32, 35), QPointF(18, 25)]))
-    qp.drawRoundedRect(QRectF(23.5, 37, 17, 3), 1.5, 1.5)
-    qp.drawEllipse(QPointF(32, 26), 2.2, 2.2)
+    qp.drawPolygon(QPolygonF([QPointF(32, 16), QPointF(49, 24.5),
+                              QPointF(32, 33), QPointF(15, 24.5)]))
+    crown = QPainterPath()
+    crown.moveTo(22.5, 31.2)
+    crown.lineTo(22.5, 38.2)
+    crown.quadTo(32, 43.2, 41.5, 38.2)
+    crown.lineTo(41.5, 31.2)
+    crown.lineTo(32, 36.0)
+    crown.closeSubpath()
+    qp.drawPath(crown)
+    qp.drawRoundedRect(QRectF(46.0, 26.5, 2.4, 11.0), 1.2, 1.2)
+    qp.drawEllipse(QPointF(47.2, 39.5), 2.1, 2.1)
     qp.end()
     return QIcon(pm)
 
@@ -162,7 +180,7 @@ class ScanWorker(QObject):
         try:
             items = deadline_items(
                 self.client, horizon_days=30,
-                only_courses=active_course_names(self.store) or None)
+                only_courses=active_course_names(self.store))
         except Exception:
             items = None   # None=获取失败：详情窗显示错误态而不是"没有作业"
         if items:
@@ -194,8 +212,12 @@ class ScanWorker(QObject):
         self._extra_busy.add(kind)
         ok = True
         try:
-            if kind == "exams" or kind == "exams_progress":
+            if kind == "exams":
                 self.store.set_exams(parse_exam_rows(self.client.fetch_exams()))
+            elif kind == "exams_progress":
+                self.store.set_exams(parse_exam_rows(self.client.fetch_exams()))
+                self.watcher.refresh_progress(
+                    stop_check=lambda: self.stopping)
             elif kind == "notices":
                 items = self.client.fetch_notices(limit=30)
                 self.store.set_notices(items if isinstance(items, list) else [])
@@ -232,7 +254,7 @@ class ScanWorker(QObject):
         # 快照先行：只用缓存（落盘+进程内），秒出，绝不碰网络
         try:
             self.snapshot_ready.emit(build_snapshot(self.client, self.store,
-                                                    refresh=False))
+                                                    refresh=False), False)
         except Exception:
             log.debug("首帧快照失败：%s", traceback.format_exc())
 
@@ -261,7 +283,7 @@ class ScanWorker(QObject):
                 now, self.settings.get("dnd", "23:00-07:30"))
             dl_items = deadline_items(
                 self.client, horizon_days=30,
-                only_courses=active_course_names(self.store) or None)
+                only_courses=active_course_names(self.store))
             # None=拉取失败保旧缓存；[] 是真空（本学期全交完），照实清
             if dl_items is not None:
                 self._enrich_course_links(dl_items)
@@ -343,6 +365,8 @@ class App:
             refresh_hw_cb=lambda: self.worker.hw_request.emit(),
             refresh_extra_cb=lambda k: self.worker.extras_request.emit(k),
             notice_read_cb=self._on_notice_read)
+        # QML 加载前先注入当前主题（auto 按注册表 AppsUseLightTheme 解析）
+        self._apply_theme(self.settings.get("theme", "auto"), push=False)
         self.engine = QQmlApplicationEngine()
         self.engine.addImportPath(str(QML_DIR))
         self.engine.rootContext().setContextProperty("Bridge", self.bridge)
@@ -406,7 +430,7 @@ class App:
             view = exams_view(self.store.get_exams())
             text, sub, cnt, ongoing = exam_summary(view)
             pv = progress_view(self.store.get_progress(),
-                               active_course_names(self.store) or None)
+                               active_course_names(self.store))
             pv["date"] = self.store.progress_date
             self.bridge.set_extras(text, sub, cnt, ongoing,
                                    pv["totalLeft"], pv["coursesLeft"])
@@ -419,6 +443,8 @@ class App:
     def _on_tick(self) -> None:
         """每分钟：刷新课程状态（进行中→已结束翻牌）+ 预备铃 + 补弹。"""
         now = datetime.now()
+        if self.settings.get("theme", "auto") == "auto":
+            self._apply_theme("auto", push=False)
         # 跨零点：周次进位，翻周浏览态重置回本周（别无声跳一周）
         if now.date() != getattr(self, "_tick_date", None):
             self._tick_date = now.date()
@@ -468,8 +494,7 @@ class App:
 
     def _save_pos(self, x: int, y: int) -> None:
         try:
-            with open(ROOT / "widget_geometry.json", "w", encoding="utf-8") as f:
-                json.dump({"x": x, "y": y}, f)
+            atomic_write_json(ROOT / "widget_geometry.json", {"x": x, "y": y})
         except Exception:
             pass
 
@@ -491,7 +516,7 @@ class App:
         self.detail_bridge.set_refreshing(False)
         self._push_extras()
         self.detail_bridge.settingsApplied.emit(
-            "已刷新" if ok else "刷新失败，稍后再试")
+            "已刷新" if ok else "刷新失败，稍后再试", bool(ok))
 
     def _on_notice_read(self, key: str) -> None:
         self.store.mark_notice_read(key)
@@ -675,20 +700,20 @@ class App:
         self.store.unignore_hw_all()
         self.store.save()
         self._refresh_ddl()
-        self.detail_bridge.settingsApplied.emit(f"已恢复 {n} 条作业")
+        self.detail_bridge.settingsApplied.emit(f"已恢复 {n} 条作业", True)
 
     def _on_export_ics(self) -> None:
         """课表缓存 → .ics（手机日历导入；复用协议层 build_ics）。"""
         sched = self.store.get_schedule()
         lessons = sched.get("lessons") or []
         if not lessons:
-            self.detail_bridge.settingsApplied.emit("课表还没同步，稍后再导")
+            self.detail_bridge.settingsApplied.emit("课表还没同步，稍后再导", False)
             return
         try:
             from xuexitong_mcp.client import build_ics
             text = build_ics(lessons, sched.get("curriculum", {}))
         except Exception as e:
-            self.detail_bridge.settingsApplied.emit(f"导出失败：{e}")
+            self.detail_bridge.settingsApplied.emit(f"导出失败：{e}", False)
             return
         from PySide6.QtWidgets import QFileDialog
         desktop = os.path.join(os.path.expanduser("~"), "Desktop")
@@ -706,9 +731,10 @@ class App:
             with open(path, "w", encoding="utf-8", newline="") as f:
                 f.write(text)   # build_ics 已是 CRLF，newline="" 防二次转换
         except OSError as e:
-            self.detail_bridge.settingsApplied.emit(f"写入失败：{e}")
+            self.detail_bridge.settingsApplied.emit(f"写入失败：{e}", False)
             return
-        self.detail_bridge.settingsApplied.emit(f"已导出：{os.path.basename(path)}")
+        self.detail_bridge.settingsApplied.emit(
+            f"已导出：{os.path.basename(path)}", True)
 
     def _ddl_rows(self) -> list[dict]:
         return ddl_view(self.store.get_deadlines(),
@@ -744,6 +770,8 @@ class App:
     def _save_detail_settings(self, merged: dict):
         """详情窗保存：校验→落盘→生效，返回 (ok, 提示)。"""
         try:
+            theme = str(merged.get("theme", "auto")).strip()
+            merged["theme"] = theme if theme in ("auto", "light", "dark") else "auto"
             merged["scan_interval_min"] = max(5, min(240,
                 int(merged.get("scan_interval_min", 30))))
             dnd = str(merged.get("dnd", "")).strip()
@@ -787,6 +815,17 @@ class App:
         elif name == "hide":
             self.widget.hide()
 
+    def _apply_theme(self, mode: str, push: bool = True) -> None:
+        """解析 auto/light/dark → 更新课程身份色与 QML Theme 单例。"""
+        mode = mode if mode in ("auto", "light", "dark") else "auto"
+        sys_dark = system_prefers_dark()
+        is_dark = (mode == "dark") or (mode == "auto" and sys_dark)
+        set_dark_theme(is_dark)
+        self.bridge.set_theme(mode, sys_dark)
+        if push:
+            self._push_all()
+            self._refresh_ddl()
+
     def on_settings(self, new_settings: dict) -> None:
         self.settings = new_settings
         self.worker.settings = new_settings
@@ -794,6 +833,7 @@ class App:
         interval = max(5, new_settings.get("scan_interval_min", 30)) * 60 * 1000
         self.timer.setInterval(interval)
         self.tray.setToolTip("学习通小助手")
+        self._apply_theme(new_settings.get("theme", "auto"), push=True)
 
     def _on_snapshot(self, snap: dict, ddl_force: bool = False) -> None:
         self.bridge.set_snapshot(snap)

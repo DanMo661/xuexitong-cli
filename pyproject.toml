@@ -31,9 +31,18 @@ dependencies = [
     "pycryptodome>=3.18",
 ]
 
+[project.optional-dependencies]
+assistant = [
+    "PySide6>=6.6",
+    "windows-toasts>=1.1; sys_platform == 'win32'",
+    "pywin32>=306; sys_platform == 'win32'",
+]
+
 [project.scripts]
 xuexitong-mcp = "xuexitong_mcp.server:main"
+# 保留旧版零依赖 tkinter 悬浮窗兼容入口；PySide6/QML 桌面助手见 xuexitong-desktop / python -m assistant.app
 xuexitong-assistant = "xuexitong_mcp.widget:main"
+xuexitong-desktop = "assistant.app:main"
 xuexitong-cli = "xuexitong_mcp.cli:main"
 xxt = "xuexitong_mcp.cli:main"
 
@@ -41,4 +50,7 @@ xxt = "xuexitong_mcp.cli:main"
 Homepage = "https://github.com/DanMo661/xuexitong-cli"
 
 [tool.setuptools]
-packages = ["xuexitong_mcp"]
+packages = ["xuexitong_mcp", "assistant", "assistant.ui"]
+
+[tool.setuptools.package-data]
+"assistant.ui" = ["qml/*.qml", "qml/qmldir"]

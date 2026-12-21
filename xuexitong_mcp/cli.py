@@ -32,26 +32,50 @@ import argparse
 import ctypes
 import datetime as dt
 import json
+import os
+import re
 import sys
+import unicodedata
 from pathlib import Path
 
 # ---------------------------------------------------------------- 终端基础
 
 _RESET = "\033[0m"
-_CODES = {"red": "31", "green": "32", "yellow": "33",
-          "blue": "34", "magenta": "35", "cyan": "36", "gray": "90",
-          "bold": "1", "dim": "2"}
+_ANSI_RE = re.compile(r"\033\[[0-9;]*m")
+# 深浅终端双高对比语义色（避免标准 ANSI 33 在浅底终端惨黄难辨）
+_CODES = {
+    "red": "31",
+    "green": "32",
+    "yellow": "38;5;166",
+    "amber": "38;5;166",
+    "blue": "34",
+    "magenta": "35",
+    "cyan": "38;5;31",
+    "gray": "90",
+    "bold": "1",
+    "dim": "2",
+}
 
 
 def _c(text, *styles):
     if not _COLOR:
         return str(text)
-    return "".join(f"\033[{_CODES[s]}m" for s in styles) + str(text) + _RESET
+    codes = [_CODES[s] for s in styles if s and s in _CODES]
+    if not codes:
+        return str(text)
+    return "".join(f"\033[{code}m" for code in codes) + str(text) + _RESET
+
+
+def _char_width(ch: str) -> int:
+    if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me", "Cf"):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
 
 
 def _w(s: str) -> int:
-    """显示宽度（全角 2 / 半角 1）——中文表格对齐的根基。"""
-    return sum(2 if ord(ch) > 0x2E80 else 1 for ch in str(s))
+    """显示宽度（剥离 ANSI 色码，东亚宽字符 2 / 组合字符 0 / 其他 1）。"""
+    plain = _ANSI_RE.sub("", str(s))
+    return sum(_char_width(ch) for ch in plain)
 
 
 def _clip(s: str, width: int) -> str:
@@ -60,9 +84,10 @@ def _clip(s: str, width: int) -> str:
     if _w(s) <= width:
         return s
     out, used = [], 0
+    limit = max(0, width - 2)
     for ch in s:
-        cw = 2 if ord(ch) > 0x2E80 else 1
-        if used + cw > width - 2:
+        cw = _char_width(ch)
+        if used + cw > limit:
             break
         out.append(ch)
         used += cw
@@ -76,6 +101,14 @@ def _pad(s: str, width: int, right: bool = True) -> str:
 
 def _row(cells, widths):
     return "  ".join(_pad(c, w) for c, w in zip(cells, widths)).rstrip()
+
+
+def _progress_bar(done: int, total: int, width: int = 16,
+                  fill_style: str = "green") -> str:
+    """精致细进度条（━ 已完成 / ─ 未完成）。"""
+    ratio = max(0.0, min(1.0, done / max(total, 1)))
+    filled = round(ratio * width)
+    return _c("━" * filled, fill_style) + _c("─" * (width - filled), "gray")
 
 
 _COLOR = sys.stdout.isatty()
@@ -110,13 +143,19 @@ def _client():
     return ChaoxingClient()
 
 
+def _data_dir() -> Path:
+    """统一数据目录（优先 XXT_HOME，与 ChaoxingClient/assistant 一致，不写 site-packages）。"""
+    from .client import resolve_data_dir
+    return resolve_data_dir()
+
+
 def _login_or_die(cli) -> None:
     r = cli.ensure_login()
     if not r.ok:
         # 服务端文案带"请调用 login 工具"——那是 MCP 的话术，CLI 用户没有
         msg = str(r.msg).replace("（请调用 login 工具或检查 config.json）",
                                  "").replace("（）", "")
-        print(_c(f"登录失败：{msg}".rstrip("：: ")), file=sys.stderr)
+        _stderr(f"登录失败：{msg}".rstrip("：: "))
         print("凭据：config.json（phone/password）或环境变量 "
               "CHAOXING_PHONE / CHAOXING_PASSWORD（与 MCP/桌面助手共用）",
               file=sys.stderr)
@@ -132,7 +171,7 @@ def _cached_schedule(max_age_h: float | None = None,
     （week/ics 查任意周，旧一点的缓存也优于 20+ 请求的全量拉取）。
     path 供单测注入临时 store.json。
     """
-    store = path or Path(__file__).resolve().parent.parent / "store.json"
+    store = path or (_data_dir() / "store.json")
     try:
         d = json.loads(store.read_text(encoding="utf-8"))
         sc = d.get("schedule_cache") or {}
@@ -154,22 +193,20 @@ def _term_schedule(cli) -> dict:
     """全学期课表：优先缓存，否则现场拉（冷启动 20+ 请求，十几秒）。
 
     冷拉结果回写 store.json 的 schedule_cache——CLI-only 用户（没装桌面
-    助手）第二次起也是零网络；RMW 只动这一个键，失败静默（并发写竞态
-    不值得为它炸命令）。
+    助手）第二次起也是零网络；RMW 只动这一个键，原子落盘，失败静默。
     """
     sc = _cached_schedule()
     if sc is not None:
         return sc
     sc = cli.fetch_schedule_full()
     try:
-        store = Path(__file__).resolve().parent.parent / "store.json"
+        from .client import atomic_write_json
+        store = _data_dir() / "store.json"
         d = json.loads(store.read_text(encoding="utf-8")) \
             if store.exists() else {}
         sc["saved_at"] = dt.datetime.now().isoformat(timespec="seconds")
         d["schedule_cache"] = sc
-        tmp = store.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(store)
+        atomic_write_json(store, d)
     except Exception:
         pass
     return sc
@@ -234,10 +271,19 @@ def cmd_whoami(a) -> int:
 
 def cmd_status(a) -> int:
     """本机状态一览：默认零网络（缓存年龄/凭据配置/学期锚点）。"""
-    root = Path(__file__).resolve().parent.parent
+    root = _data_dir()
+    xxt_home = os.environ.get("XXT_HOME") or ""
+    env_cred = bool(os.environ.get("CHAOXING_PHONE")
+                    and os.environ.get("CHAOXING_PASSWORD"))
+    cfg_path = root / "config.json"
     sc = _cached_schedule()
-    info: dict = {"root": str(root)}
-    info["config"] = (root / "config.json").exists()
+    info: dict = {
+        "root": str(root),
+        "xxt_home": xxt_home or None,
+        "config_path": str(cfg_path),
+        "config": cfg_path.exists(),
+        "env_credentials": env_cred,
+    }
     ck = root / "session_cookies.json"
     info["cookies"] = ck.exists()
     if ck.exists():
@@ -264,18 +310,30 @@ def cmd_status(a) -> int:
         _print_json(info)
         return 0
     print(_c("xuexitong-cli 状态", "bold"))
-    print(_row(["凭据 config.json", "已配置 ✓" if info["config"] else "缺失"], [18, 40]))
-    ck_s = "无（首次登录会生成）"
+    dir_s = f"{root}" + (_c("  [XXT_HOME]", "cyan") if xxt_home else "")
+    print(_row(["数据目录", dir_s], [18, 56]))
+    if env_cred and info["config"]:
+        cred_s = _c("环境变量 + config.json ✓", "green")
+    elif env_cred:
+        cred_s = _c("环境变量 CHAOXING_PHONE/PASSWORD ✓", "green")
+    elif info["config"]:
+        cred_s = _c(f"已配置 ✓ ({cfg_path})", "green")
+    else:
+        cred_s = _c(f"缺失（未设环境变量，且无 {cfg_path}）", "yellow")
+    print(_row(["登录凭据", cred_s], [18, 56]))
+    ck_s = _c("无（首次登录会生成）", "dim")
     if info.get("cookies"):
         ck_s = f"存在（{info.get('cookies_age_h', '?')} 小时前保存）"
-    print(_row(["会话 cookies", ck_s], [18, 40]))
+    print(_row(["会话 cookies", ck_s], [18, 56]))
     if sc:
-        print(_row(["课表缓存", f"{info.get('lessons', 0)} 节课，存于 {info.get('schedule_cache')}"], [18, 40]))
-        print(_row(["当前教学周", f"第 {info.get('week', '?')} 周（学期始 {info.get('term_start')}）"], [18, 40]))
+        print(_row(["课表缓存", f"{info.get('lessons', 0)} 节课，存于 {info.get('schedule_cache')}"], [18, 56]))
+        print(_row(["当前教学周", f"第 {info.get('week', '?')} 周（学期始 {info.get('term_start')}）"], [18, 56]))
     else:
-        print(_row(["课表缓存", "无（跑一次 today/week 自动建立）"], [18, 40]))
+        print(_row(["课表缓存", "无（跑一次 today/week 自动建立）"], [18, 56]))
     if "login_ok" in info:
-        print(_row(["登录探测", "OK：" + str(info.get("name")) if info["login_ok"] else "失败"], [18, 40]))
+        probe_s = (_c("OK：" + str(info.get("name")), "green")
+                   if info["login_ok"] else _c("失败", "red"))
+        print(_row(["登录探测", probe_s], [18, 56]))
     else:
         print(_c("  （--probe 可真探测登录态，默认零网络）", "dim"))
     return 0
@@ -293,8 +351,15 @@ def cmd_courses(a) -> int:
              "active": c["name"] in names}
             for c in rows])
         return 0
-    print(_c(f"共 {len(rows)} 门课（★=本学期课表内）", "dim"))
+    active_cnt = sum(1 for c in rows if c["name"] in names)
+    print(_c(f"共 {len(rows)} 门课（本学期 {active_cnt} 门，★=课表内）", "dim"))
     has_teacher = any(c.get("teacher") for c in rows)
+    header = f"  {_pad('课程', 34)}"
+    if has_teacher:
+        header += _pad("任课老师", 16)
+    header += " courseid/clazzid"
+    print(_c(header, "bold"))
+    print(_c("─" * (69 if has_teacher else 53), "dim"))
     for c in rows:
         star = c["name"] in names
         tag = _c("★", "green") if star else " "
@@ -352,18 +417,32 @@ def cmd_today(a) -> int:
             for _, s, e, name, loc, tea in rows])
         return 0
     wd = "一二三四五六日"[today.weekday()]
+    now = dt.datetime.now()
+    done_cnt = sum(1 for _, s, e, *_ in rows if e < now)
+    left_cnt = len(rows) - done_cnt
+    summary = (f" · 共 {len(rows)} 节（已结束 {done_cnt} · 剩余 {left_cnt}）"
+               if rows else "")
     print(_c(f"{today:%Y-%m-%d} 周{wd}", "bold"),
-          _c(f"第 {week} 教学周", "cyan"))
+          _c(f"第 {week} 教学周", "cyan") + _c(summary, "dim"))
     if not rows:
         print(_c("今天没有课 ✓", "green"))
         return 0
     widths = [11, 30, 18, 10]
-    now = dt.datetime.now()
+    print(_c(_row(["时间", "课程", "教室", "老师"], widths) + "  状态", "dim"))
+    print(_c("─" * 82, "dim"))
     for _, s, e, name, loc, tea in rows:
-        state = _c("进行中", "green") if s <= now <= e else (
-            _c("已结束", "gray") if e < now else "")
+        if s <= now <= e:
+            span = max(1.0, (e - s).total_seconds())
+            pct = int(max(0, min(100, (now - s).total_seconds() / span * 100)))
+            state = (_c("进行中", "green") + " "
+                     + _progress_bar(pct, 100, width=8, fill_style="green")
+                     + _c(f" {pct}%", "dim"))
+        elif e < now:
+            state = _c("已结束", "gray")
+        else:
+            state = _c("未开始", "dim")
         print(_row([f"{s:%H:%M}-{e:%H:%M}", _clip(name, 28),
-                    _clip(loc, 16), _clip(tea, 10)], widths), state)
+                    _clip(loc, 16), _clip(tea, 10)], widths) + "  " + state)
     return 0
 
 
@@ -458,6 +537,10 @@ def cmd_next(a) -> int:
 
 
 def cmd_week(a) -> int:
+    # 参数校验先于登录探测与缓存读取：错周次绝不触发网络请求
+    if a.week is not None and a.week < 1:
+        _stderr("周数从 1 开始")
+        return 1
     # 缓存命中就不发登录探测（today/next 同款零网络路径）
     sc = _cached_schedule()
     if sc is None:
@@ -471,9 +554,6 @@ def cmd_week(a) -> int:
     cur_week = _current_week(sc, today) or 1
     week = a.week or cur_week
     maxw = int(cur.get("maxWeek") or 0)
-    if a.week is not None and a.week < 1:
-        _stderr("周数从 1 开始")
-        return 1
     if maxw and a.week is not None and a.week > maxw:
         _stderr(f"这个学期只有 {maxw} 周（当前第 {cur_week} 周）")
         return 1
@@ -495,7 +575,8 @@ def cmd_week(a) -> int:
     if a.grid:
         from .weekgrid import render_week_grid
         print(render_week_grid(rows, week=week, monday=monday,
-                               today=dt.date.today(), color=_c))
+                               today=dt.date.today(), color=_c,
+                               width=None, header_rule=True))
         return 0
     print(_c(f"第 {week} 教学周", "bold"),
           _c(f"{monday:%m/%d} – {monday + dt.timedelta(days=6):%m/%d}", "cyan"))
@@ -527,14 +608,14 @@ def cmd_hw(a) -> int:
     names = _active_names(_term_schedule(cli)) if not a.all_courses else None
     if a.course and names is not None:
         # --course 下推到 only_courses：只扫匹配的课，别为看一门课付全学期
-        # 的逐课作业请求（数字信号 → 含它的课名集合，复用双向包含的语义
-        # 就交给客户端 only_courses 的包含匹配）
+        # 的逐课作业请求
         kw = a.course.casefold()
-        names = {n for n in names if kw in n.casefold()} or None
-        if names is None:
+        matched = {n for n in names if kw in n.casefold()}
+        if not matched:
             _stderr(f"本学期课表里没有包含「{a.course}」的课"
                     f"（--all-courses 可看全部课）")
             return 1
+        names = matched
     failed: list[str] = []
     rows = cli.fetch_deadline_overview(only_courses=names, errors=failed)
     if failed:
@@ -592,14 +673,14 @@ def _hw_status_style(status: str) -> tuple[str, str]:
 
 def _hw_ls_lines(data: dict) -> list[str]:
     """作业列表数据 → 表格行（表头 + 每份一行：序号/作业/状态）。纯渲染零网络。"""
-    widths = [4, 36, 10]
+    widths = [4, 36, 12]
     lines = [_row(["序号", "作业", "状态"], widths)]
     for it in data.get("items") or []:
         st, color = _hw_status_style(it.get("status"))
-        lines.append((_pad(str(it.get("index") or "?"), widths[0])
-                      + "  " + _pad(_clip(it.get("title") or "?", widths[1]),
-                                    widths[1])
-                      + "  " + _c(_pad(st, widths[2]), color)).rstrip())
+        lines.append(_pad(str(it.get("index") or "?"), widths[0])
+                     + "  " + _pad(_clip(it.get("title") or "?", widths[1]),
+                                   widths[1])
+                     + "  " + _c(_pad(st, widths[2]).rstrip(), color))
     return lines
 
 
@@ -731,14 +812,26 @@ def cmd_exam(a) -> int:
     if not rows:
         print(_c("没有考试安排", "green"))
         return 0
-    widths = [22, 17, 8, 10]
+    widths = [22, 17, 8, 10, 8]
     # --all 混排多个学年，时间列带两位年份才分得清往年今年
     tfmt = "%y-%m-%d %H:%M" if a.all else "%m-%d %H:%M"
-    print(_row(["考试", "时间", "时长", "状态"], widths))
+    now = dt.datetime.now()
+    print(_c(_row(["考试", "时间", "时长", "状态", "分数"], widths), "bold"))
+    print(_c("─" * 73, "dim"))
     for r in rows:
+        st_raw = _clip(r.get("status") or "?", 10)
+        if r["start"] <= now <= r["end"] or "进行中" in st_raw:
+            st = _c(st_raw, "bold", "red")
+        elif r["start"] > now or "未开始" in st_raw:
+            days = (r["start"].date() - now.date()).days
+            st = _c(st_raw, "yellow" if days <= 3 else "cyan")
+        else:
+            st = _c(st_raw, "gray")
+        sc_raw = str(r.get("score") or "").strip()
+        sc_txt = (_c(f"{sc_raw} 分", "green")
+                  if re.fullmatch(r"\d+(?:\.\d+)?", sc_raw) else _c("—", "gray"))
         print(_row([_clip(r["name"], 22), f"{r['start']:{tfmt}}",
-                    f"{r['durationMin']}分",
-                    _clip(r.get("status") or "?", 10)], widths))
+                    f"{r['durationMin']}分", st, sc_txt], widths))
     return 0
 
 
@@ -829,10 +922,8 @@ def cmd_progress(a) -> int:
     for name, r in todo:
         done, total = r.get("done") or 0, r["total"]
         left = total - done
-        n = 14
-        filled = round(done * n / total)
-        bar = _c("█" * filled, "green") + _c("░" * (n - filled), "gray")
-        print(f"{_pad(_clip(name, 28), 30)} {bar} {done}/{total} "
+        bar = _progress_bar(done, total, width=14, fill_style="green")
+        print(f"{_pad(_clip(name, 28), 30)} {bar} {_pad(f'{done}/{total}', 7, right=False)} "
               + _c(f"差 {left} 个", "yellow" if left < 5 else "red"))
     return 0
 
@@ -856,8 +947,9 @@ def cmd_materials(a) -> int:
     for it in items:
         kind = it.get("type", "")
         idtag = _c(f"[{it.get('data_id')}]", "dim")
-        icon = _c("📁", "") if kind == "afolder" else "📄"
-        print(f"{icon} {it.get('name')}  {idtag}")
+        icon = _c("📁", "cyan") if kind == "afolder" else "📄"
+        label = it.get("path") or it.get("name") or "?"
+        print(f"{icon} {label}  {idtag}")
     print(_c("\n下载：xxt download 课程名 --id 编号（或 --find 关键词）",
              "dim"))
     return 0
@@ -885,9 +977,7 @@ def cmd_chapters(a) -> int:
     print(_c(c["name"], "bold"),
           _c(f"任务点 {prog[0]}/{prog[1]}" if prog else "（无总进度）", "cyan"))
     if prog:
-        n = 16
-        filled = round(prog[0] * n / max(prog[1], 1))
-        bar = _c("█" * filled, "green") + _c("░" * (n - filled), "gray")
+        bar = _progress_bar(prog[0], prog[1], width=16, fill_style="green")
         left = prog[1] - prog[0]
         tail = _c(f" 差 {left} 个", "red") if left else _c(" 全部完成 ✓", "green")
         print(f"{bar}{tail}")
@@ -902,7 +992,7 @@ def cmd_chapters(a) -> int:
             if not pending:
                 continue
         if lvl == 0:
-            print(_c(text, "yellow"))
+            print(_c(text, "bold", "cyan"))
         elif pending:
             print(_c(text, "red"))
         elif "已完成" in text:
@@ -983,15 +1073,28 @@ def cmd_download(a) -> int:
     if a.id:
         for it in cli.fetch_materials(c):
             if it.get("data_id") == a.id:
+                if it.get("type") == "afolder":
+                    _stderr(f"编号 {a.id} 是文件夹，无法直接下载")
+                    return 1
                 hit = it
                 break
     if hit is None:
         items = cli.fetch_materials_recursive(c, a.find or "", max_depth=4)
+        kw = (a.find or "").casefold()
         for it in items:
-            if (a.id and it.get("data_id") == a.id) or \
-               (not a.id and a.find and a.find in it.get("name", "")):
+            if a.id and it.get("data_id") == a.id:
+                if it.get("type") == "afolder":
+                    _stderr(f"编号 {a.id} 是文件夹，无法直接下载")
+                    return 1
                 hit = it
                 break
+            if not a.id and kw:
+                if it.get("type") == "afolder":
+                    continue
+                target_name = str(it.get("path") or it.get("name") or "")
+                if kw in target_name.casefold():
+                    hit = it
+                    break
     if not hit:
         _stderr("没找到匹配的文件（先 xxt materials 看看）")
         return 1
@@ -1056,8 +1159,21 @@ def _cli_version() -> str:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="xxt", description="学习通命令行（只读）",
-        epilog="凭据：与 MCP/桌面助手共用的 config.json"
-               "（包安装目录旁）或 CHAOXING_PHONE/CHAOXING_PASSWORD 环境变量。",
+        epilog=(
+            "常用流示例:\n"
+            "  xxt today / xxt next                  看今天课表与下一节倒计时\n"
+            "  xxt week --grid                       终端一周课表网格（自适应终端宽度）\n"
+            "  xxt hw --course 数字信号               查单门课待交作业截止\n"
+            "  xxt materials 数图 --find 实验         递归搜索资料并拿编号\n"
+            "  xxt download 数图 --find 实验 --dir .  下载第一个匹配文件\n"
+            "  xxt status --probe                    检查本机数据目录、缓存与登录态\n\n"
+            "退出码:\n"
+            "  0 成功  |  1 一般错误/参数非法  |  2 未登录或命令行用法错  |  3 触发 9010 反爬  |  130 Ctrl+C\n\n"
+            "环境变量:\n"
+            "  XXT_HOME                             指定 config.json/store.json 数据目录\n"
+            "  CHAOXING_PHONE / CHAOXING_PASSWORD   免落盘登录凭据（优先级高于 config.json）\n"
+            "  NO_COLOR / FORCE_COLOR / XXT_TABLE=1 控制终端配色与管道表格输出"
+        ),
         formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version",
                    version=f"xuexitong-cli {_cli_version()}")

@@ -1,49 +1,51 @@
-# xuexitong-cli 项目规范（v2.1 桌面小窗产品化）
+# xuexitong-cli 项目规范（v4.0 三件套产品化）
 
 ## 定位
 
-学习通桌面助手：MCP 服务器（agent 侧数据接口）+ 常驻桌面小窗（用户侧产品）。
+学习通只读三件套：命令行 CLI（`xxt`）+ MCP 服务器（agent 侧数据接口）+ 常驻桌面小窗（用户侧产品）。
 核心承诺：**用户不再打开学习通 App/网页**，消息、作业、资料更新自动送达。
 
 ## 分层架构
 
 ```
 xuexitong_mcp/
-  client.py      # 协议层（成熟，勿大改）：登录/课表/作业/资料/通知/进度
-  widget.py      # 课表纯函数（lesson_rows 等；不认 weeks 串，见 snapshot.week_lessons）
+  client.py      # 协议层（成熟，勿大改）：登录/课表/作业/资料/通知/进度 + 原子写盘/数据目录解析
+  cli.py         # 命令行 xxt（只读查询 + 资料下载 + 管道自动 JSON）
+  weekgrid.py    # 终端课表网格纯函数（自适应终端宽度 + CJK/ANSI 对齐）
+  widget.py      # 课表纯函数 + 旧版 tkinter 悬浮窗兼容入口（不认 weeks 串，见 snapshot.week_lessons）
   server.py      # MCP 服务器（16 工具），只依赖 client
 assistant/
-  app.py         # 主程序：QML 小窗 + 托盘 + 巡检 worker + 60s 心跳
+  paths.py       # 用户数据目录定位（XXT_HOME > PyInstaller exe 目录 > 源码根）
+  app.py         # 主程序：QML 小窗 + 详情窗 + 托盘 + 巡检 worker + 60s 心跳
   watcher.py     # 巡检引擎：定时全量扫描 → 增量对比 → 分级告警
-  store.py       # 状态库：基线/时间线/课表缓存/DDL缓存/提醒状态/已读（全锁化）
+  watch.py       # 无 GUI 巡检入口（headless）
+  store.py       # 状态库：基线/时间线/课表缓存/DDL缓存/提醒状态/已读（全锁化 + 原子落盘）
   classify.py    # 新增内容判定：作业/DDL/通知/资料，关键词+文件内容
   reminders.py   # DDL 渐进提醒 + 预备铃（check_classup）
   notify.py      # 通知通道：Windows Toast + 可选邮件
-  snapshot.py    # 快照组装：今日课（week_lessons 按周过滤！）/周网格/DDL 视图
+  snapshot.py    # 快照组装：今日课（week_lessons 按周过滤！）/周网格/DDL 视图 + 深浅课程色板
   ui/
-    app 装配 QML 引擎；bridge.py=小窗数据桥；detail_bridge.py=详情窗桥；
-    detail.py=settings.json 读写与自启注册；theme.py=色板
+    bridge.py=小窗数据桥；detail_bridge.py=详情窗桥；
+    detail.py=settings.json 读写与自启注册；theme.py=系统深浅色探测与色板
     qml/         # Main.qml(壳) + TodayPage/WeekPage/HwPage/EventsPage
                  # + DetailWindow.qml(动态/作业/考试/通知/设置)
-                 # + ExamPage/NoticePage + Theme 单例
+                 # + ExamPage/NoticePage + Logo/Glyphs + Theme 单例（浅色/深色/跟随系统）
 ```
 
 ## 硬约束
 
 - **只读**：对学习通只做查询，绝无签到/刷课/答题类写入
 - **凭据**：config.json / session_cookies.json / settings.json / store.json /
-  widget_geometry.json 不进 git；SMTP 授权码只进
-  `C:\Users\Administrator\.zcode\credentials.md`，代码里读配置文件
+  widget_geometry.json 不进 git；SMTP 授权码等敏感凭据存本机私有凭据文件
+  （如 `~/.zcode/credentials.md`）或运行期 `settings.json`，代码只读配置不硬编码
 - **巡检风控**："温和人类"水平（默认 30 分钟一轮，全量每天 ≤2 次）；
   一轮扫描只拉一次全学期课表（watcher 拉，快照层只读缓存）
-- **UI 框架**：PySide6 + QML（小窗）+ QWidget（详情窗）；tkinter widget.py 仅兼容入口
-- **打包**：PyInstaller onedir，产物 dist/ 不进 git；自用走 venv + bat
+- **UI 框架**：PySide6 + QML（小窗 `Main.qml` + 详情窗 `DetailWindow.qml`）；tkinter `widget.py` 仅兼容入口
+- **打包**：PyInstaller onedir（`XuexitongAssistant.spec` 打包 `assistant/ui/qml` 资源），产物 dist/ 不进 git；自用走 venv + bat
 
-## UI 规范（v2.1 定稿，浅色）
+## UI 规范（v4.0 FLstyle，支持浅色 / 深色 / 跟随系统）
 
-- **色板 = cc-switch 浅色 tokens**（源码 src/index.css）：白卡 #FFFFFF、
-  边框 #E4E4E7、主色 #1F8FFF 只点缀当前项/交互态、muted #6E6E76、
-  danger #EF4444；改色先读 `docs/调研-桌面课程小组件-20260928.md`
+- **色板 = FLstyle 分层 tokens（`Theme.qml` 单例）**：支持 `auto`（按 Windows 注册表 `AppsUseLightTheme` 解析）/ `light` / `dark` 三态；卡片靠灰阶填充与背景分层、无实线边框；主色只点缀当前项/交互态/唯一主动作；浅色与深色前景色及 12 组课程身份色均满足 WCAG AA 4.5:1；严禁在页面 QML 硬编码 `#FFFFFF`
 - **小窗结构**：迷你条(360×64)点击展开(360×540)=顶栏+四标签页
   （今天/课表/作业/动态）+页脚；课程行手风琴展开；周网格今天列高亮；
   Today 页考试横幅（有待考才出现）

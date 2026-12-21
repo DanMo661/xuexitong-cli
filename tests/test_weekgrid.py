@@ -135,6 +135,35 @@ def test_min_rail_rows():
     assert lines[5:] == [""]
 
 
+def test_width_override_and_header_rule():
+    rows = [_r(1, 8, 0, "毛泽东思想和中国特色社会主义理论体系概论", "主楼E102", 9, 40)]
+    wide = render_week_grid(rows, week=None, monday=MON, width=136,
+                            header_rule=True, color=_mark)
+    lines = wide.split("\n")
+    # 表头下补细分隔线 ─（用 dim 着色）
+    assert lines[1].startswith("<dim>─") and lines[1].endswith("</>")
+    # 136 终端宽度下列宽扩到 16，比 100 宽度展示更多课名字数
+    h = lines[0]
+    assert _w(h[h.find("周一"):h.find("周二")]) > 11 + 2
+
+
+def test_ansi_and_combining_width():
+    assert _w("\033[36m周三 10/28\033[0m") == 10
+    assert _w("\033[38;5;166m信号\033[0m") == 4
+    assert _w("e\u0301") == 1
+
+
+def test_conflict_no_wasted_leading_column():
+    rows = [
+        _r(1, 8, 0, "高数甲", "K201", 9, 40),
+        _r(1, 8, 0, "线性代", "K202", 9, 40),
+    ]
+    text = render_week_grid(rows, week=None, monday=MON)
+    ln1 = text.split("\n")[1]
+    # 紧接两空格列隙，不额外浪费第 1 列前导空格
+    assert ln1.startswith("08:00  高数甲@K201"), repr(ln1)
+
+
 def run_all() -> int:
     fns = [v for k, v in sorted(globals().items())
            if k.startswith("test_") and callable(v)]

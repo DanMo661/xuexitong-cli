@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Shapes
 import "." as Ui
 
 // 纯形状拼装的功能图标（FLstyle：卡头与分段器每段都带小图标，
@@ -196,32 +197,54 @@ Item {
         }
     }
 
-    // ---- 学仕帽（品牌 glyph）：45° 菱形帽板 + 横帽檐 + 中心流苏点 ----
+    // ---- 学士帽（品牌 glyph）：清晰扁菱形帽板 + 分离弧形帽筒 + 右侧垂落流苏 ----
     Item {
+        id: capRoot
         visible: g.kind === g.kindCap
         anchors.centerIn: parent
         width: g.width; height: g.height
-        // 帽板：正方形旋转 45°（对角线 = width）
-        Rectangle {
-            anchors.centerIn: parent
-            y: parent.height * 0.08
-            width: g.width * 0.66; height: g.width * 0.66
-            radius: 1; color: g.color
-            rotation: 45
+
+        readonly property string capPath: {
+            const sx = g.width / 24.0
+            const sy = g.height / 24.0
+            const p = (x, y) => (x * sx).toFixed(2) + " " + (y * sy).toFixed(2)
+            // 1) 扁菱形帽板（2:1 宽扁轮廓）
+            const board = "M " + p(12, 3.5) + " L " + p(22.5, 9.0)
+                        + " L " + p(12, 14.5) + " L " + p(1.5, 9.0) + " Z "
+            // 2) 分离弧形帽筒（与帽板底缘留清晰缝隙）
+            const crown = "M " + p(6.0, 13.4) + " L " + p(6.0, 17.8)
+                        + " Q " + p(12, 21.0) + " " + p(18.0, 17.8)
+                        + " L " + p(18.0, 13.4) + " L " + p(12, 16.5) + " Z"
+            return board + crown
         }
-        // 帽檐：板下一条横向圆角短杆
-        Rectangle {
-            anchors.horizontalCenter: parent.horizontalCenter
-            y: parent.height * 0.62 - g.thickness / 2
-            width: g.width * 0.72; height: g.thickness
-            radius: g.thickness / 2; color: g.color
+
+        Shape {
+            anchors.fill: parent
+            antialiasing: true
+            preferredRendererType: Shape.GeometryRenderer
+            ShapePath {
+                fillColor: g.color
+                strokeColor: "transparent"
+                strokeWidth: 0
+                PathSvg { path: capRoot.capPath }
+            }
         }
-        // 流苏：帽板中心一颗小点
+        // 3) 右侧独立垂落流苏（绳 + 坠珠，与帽筒清晰分离）
         Rectangle {
-            anchors.horizontalCenter: parent.horizontalCenter
-            y: parent.height * 0.40
-            width: g.thickness * 0.9; height: g.thickness * 0.9
-            radius: g.thickness * 0.45; color: g.color
+            x: g.width * (20.4 / 24.0)
+            y: g.height * (10.3 / 24.0)
+            width: Math.max(1.3, g.width * (1.5 / 24.0))
+            height: g.height * (6.6 / 24.0)
+            radius: width / 2
+            color: g.color
+        }
+        Rectangle {
+            x: g.width * (19.9 / 24.0)
+            y: g.height * (17.2 / 24.0)
+            width: Math.max(2.2, g.width * (2.5 / 24.0))
+            height: width
+            radius: width / 2
+            color: g.color
         }
     }
 

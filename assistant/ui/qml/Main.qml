@@ -16,12 +16,13 @@ Window {
     // 截图/调试模式入口（app 侧 QMetaObject 调用）
     function toggleMode() { card.expanded = !card.expanded }
     function setTab(i) { if (!card.expanded) card.expanded = true; card.tab = i }
-    // 失焦收起右键菜单：点外关闭层收不到窗外点击，菜单会悬到下次点卡内
-    onActiveChanged: if (!active) ctxMenu.visible = false
+    // 失焦收起所有右键菜单（含作业页单卡菜单）：点外关闭层收不到窗外点击
+    onActiveChanged: if (!active) { ctxMenu.visible = false; pageHw.closeMenu() }
 
     Connections {
         target: Bridge
         function onTabJumped(i) { root.setTab(i) }
+        function onThemeChanged() { Ui.Theme.setTheme(Bridge.themeMode, Bridge.systemDark) }
     }
 
     Behavior on height {
@@ -201,7 +202,7 @@ Window {
                     Text {
                         anchors.centerIn: parent
                         text: Bridge.unread
-                        color: "#FFFFFF"
+                        color: Ui.Theme.primaryFg
                         font.pixelSize: Ui.Theme.fsCap; font.bold: true
                         font.family: Ui.Theme.fontFamily
                         font.features: { "tnum": 1 }
@@ -317,13 +318,13 @@ Window {
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: 10; height: 10; thickness: 2
                                 kind: index
-                                color: sel ? "#FFFFFF" : Ui.Theme.fg2
+                                color: sel ? Ui.Theme.primaryFg : Ui.Theme.fg2
                                 Behavior on color { ColorAnimation { duration: Ui.Theme.durSeg } }
                             }
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: modelData
-                                color: sel ? "#FFFFFF" : Ui.Theme.fg2
+                                color: sel ? Ui.Theme.primaryFg : Ui.Theme.fg2
                                 font.pixelSize: Ui.Theme.fsBody
                                 font.weight: sel ? Font.DemiBold : Font.Normal
                                 font.family: Ui.Theme.fontFamily
@@ -445,6 +446,7 @@ component CtxItem: Rectangle {
 }
 
     Component.onCompleted: {
+        Ui.Theme.setTheme(Bridge.themeMode, Bridge.systemDark)
         const p = Bridge.initial_position()
         // 存档有效（在屏幕内）才用；否则默认主屏右上角
         if (p[0] >= 0 && p[0] < Screen.width - 100 && p[1] >= 0

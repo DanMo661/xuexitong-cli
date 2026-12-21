@@ -44,6 +44,7 @@ class Bridge(QObject):
     hwOpenRequested = Signal(str, str, str)   # url, course, title → app 开浏览器
     hwIgnoreRequested = Signal(str, str, str)  # course, title, url → app 忽略
     ignoredChanged = Signal()
+    themeChanged = Signal()          # 外观模式/系统深浅色变更 → QML Theme 单例
 
     def __init__(self, parent=None, get_position=None, save_pos=None):
         super().__init__(parent)
@@ -79,6 +80,8 @@ class Bridge(QObject):
         self._progress_left = 0        # 任务点未完成总数（0=不显示）
         self._progress_courses = 0
         self._ignored_hw = 0           # 手动忽略的作业数（页脚恢复入口用）
+        self._theme_mode = "auto"      # auto / light / dark
+        self._system_dark = False      # Windows AppsUseLightTheme 解析结果
 
     # ---------- 数据注入（app 线程调用） ----------
 
@@ -125,8 +128,8 @@ class Bridge(QObject):
                                                       # （截 10 条时计数还是全量，>10 节课对不上）
         # 对比忽略 progress（当前节每分钟都变）：行结构没变就不重置模型
         def _key(rs):
-            # location/teacher 变更（教务改地点）也要触发更新
-            return [(r["name"], r["timeLabel"], r["state"], r["location"])
+            # location/teacher/主题配色变更也要触发更新
+            return [(r["name"], r["timeLabel"], r["state"], r["location"], r["cbg"])
                     for r in rs]
         new_total = len(all_rows)              # 计数用全量，不受截断影响
         new_done = sum(1 for r in all_rows if r.get("state") == "done")
@@ -174,6 +177,14 @@ class Bridge(QObject):
         if n != self._ignored_hw:
             self._ignored_hw = n
             self.ignoredChanged.emit()
+
+    def set_theme(self, mode: str, system_dark: bool) -> None:
+        mode = mode if mode in ("auto", "light", "dark") else "auto"
+        sys_d = bool(system_dark)
+        if mode != self._theme_mode or sys_d != self._system_dark:
+            self._theme_mode = mode
+            self._system_dark = sys_d
+            self.themeChanged.emit()
 
     def set_extras(self, exam_summary: str, exam_sub: str, exam_count: int,
                    exam_ongoing: bool, progress_left: int,
@@ -268,6 +279,12 @@ class Bridge(QObject):
 
     @Property(int, notify=ignoredChanged)
     def ignoredHw(self): return self._ignored_hw
+
+    @Property(str, notify=themeChanged)
+    def themeMode(self): return self._theme_mode
+
+    @Property(bool, notify=themeChanged)
+    def systemDark(self): return self._system_dark
 
     # ---------- QML → Python 动作 ----------
 

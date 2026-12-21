@@ -13,14 +13,14 @@ Item {
 
     property color base: Ui.Theme.primary
     property int petals: width >= 40 ? 8 : 6
-    property real bulge: 1.16        // 外鼓控制点半径 = 内基圆 × bulge
-    property color glyphColor: "#FFFFFF"
+    property real bulge: 1.26        // 外鼓控制点半径 = 内基圆 × bulge（花形轮廓鲜明）
+    property color glyphColor: Ui.Theme.primaryFg
     readonly property real innerR: 0.5 / bulge   // 收基圆：外鼓后仍贴边界
 
     // 归一化花瓣路径：n 点圆周 + 每段 Q 曲线（控制点在外鼓半径上）
     readonly property string pathD: {
         const n = root.petals
-        const r = root.innerR * 0.92
+        const r = root.innerR * 0.94
         let d = ""
         for (let i = 0; i < n; i++) {
             const a0 = (2 * Math.PI * i) / n - Math.PI / 2
@@ -53,10 +53,10 @@ Item {
 
     Glyphs {
         anchors.centerIn: parent
-        width: Math.round(root.width * 0.56)
-        height: Math.round(root.height * 0.56)
-        thickness: Math.max(1.6, root.width * 0.10)
-        kind: 9   // 学仕帽
+        width: Math.round(root.width * 0.60)
+        height: Math.round(root.height * 0.60)
+        thickness: Math.max(1.6, root.width * 0.09)
+        kind: 9   // 学士帽
         color: root.glyphColor
     }
 }

@@ -61,11 +61,9 @@ class Store:
                 pass  # 状态损坏就从空基线重来，宁可重报不漏报
 
     def save(self) -> None:
+        from xuexitong_mcp.client import atomic_write_json
         with self._lock:
-            tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self._data, f, ensure_ascii=False, indent=1)
-            os.replace(tmp, self.path)
+            atomic_write_json(self.path, self._data, indent=1)
 
     # ---------- 巡检基线 ----------
 

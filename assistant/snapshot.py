@@ -137,15 +137,21 @@ def deadline_items(client, horizon_days: int = 14,
                     only_courses: set[str] | None = None) -> list[dict] | None:
     """作业看板数据：fetch_deadline_overview 已带 deadline_dt（datetime）。
 
-    only_courses：本学期课名集合。fetch_courses 是全部历史选课，不过滤
-    会把往年没交的作业（如上学期的模电）混进看板当过期垃圾。
+    only_courses：本学期课名集合。None=不过滤；空集=本学期真空课表，
+    绝不退化扫描全部历史课程。
     """
+    if only_courses is not None and len(only_courses) == 0:
+        return []
     try:
-        rows = client.fetch_deadline_overview(horizon_days=horizon_days)
+        try:
+            rows = client.fetch_deadline_overview(
+                horizon_days=horizon_days, only_courses=only_courses)
+        except TypeError:
+            rows = client.fetch_deadline_overview(horizon_days=horizon_days)
     except Exception:
         return None   # 拉取失败：调用方保旧缓存；[] 才是"真没作业"
     rows = [dict(r) for r in rows if isinstance(r, dict)]
-    if only_courses:
+    if only_courses is not None:
         def _match(c: str) -> bool:
             return any(c == a or (a and (a in c or c in a))
                        for a in only_courses)
@@ -153,10 +159,13 @@ def deadline_items(client, horizon_days: int = 14,
     return rows
 
 
-def active_course_names(store) -> set[str]:
-    """本学期在修课名（课表缓存），空缓存返回空集=不过滤。"""
+def active_course_names(store) -> set[str] | None:
+    """本学期在修课名（课表缓存）：未同步返回 None；已同步但真空课表返回空集 set()。"""
     sched = store.get_schedule() if hasattr(store, "get_schedule") else {}
-    return {str(l.get("name") or "") for l in sched.get("lessons", [])} - {""}
+    if not sched or (not sched.get("saved_at") and not sched.get("curriculum")
+                     and not sched.get("lessons")):
+        return None
+    return {str(l.get("name") or "").strip() for l in sched.get("lessons", [])} - {""}
 
 
 def _course_match(course: str, names: set[str]) -> bool:
@@ -280,7 +289,7 @@ def progress_view(rows: list[dict],
             best[n] = r
     for r in best.values():
         course = r.get("course", "")
-        in_terms = not active_names or _course_match(course, active_names)
+        in_terms = active_names is None or _course_match(course, active_names)
         done, total = r.get("done"), r.get("total")
         if done is None or total is None:
             row = {"course": course, "done": None, "total": None,
@@ -307,39 +316,64 @@ def progress_view(rows: list[dict],
 
 # ---------- 周视图网格（纯课表缓存计算，UI 线程可直接调） ----------
 
-# 淡彩底/深字 12 组（浅色主题专用）。颜色不哈希取：按课程在全学期
-# 课表里的首次出现顺序轮流分配（course_colors）——哈希取色在 12 门课上
-# 必撞（毛概/数字信号处理双双落同一个橙，分不清两门课）。
+# 淡彩底/深字 12 组（浅色主题，全部前景色对底色均 ≥ 5.6:1，稳过 WCAG AA 4.5:1）。
+# 颜色不哈希取：按课程在全学期课表里的首次出现顺序轮流分配（course_colors）——
+# 哈希取色在 12 门课上必撞。
 COURSE_COLORS = [
-    ("#EAF2FE", "#1F6FD6"),  # 蓝
-    ("#E7F5EC", "#1F7D4C"),  # 绿
-    ("#FFF3DE", "#A26E08"),  # 杏黄
-    ("#EFEAFB", "#6C4EC2"),  # 紫
-    ("#E1F4F6", "#0E7C93"),  # 青
-    ("#FDEDF2", "#BF4478"),  # 玫红
-    ("#EDF3FE", "#3F63C4"),  # 靛蓝
-    ("#F1F6DE", "#69871C"),  # 黄绿
-    ("#FDEDE4", "#BF5B1D"),  # 橙
-    ("#E9F9F1", "#0F8A62"),  # 薄荷
-    ("#FDEBEA", "#C03D49"),  # 珊红
-    ("#EEF1FB", "#5558C9"),  # 长春花
+    ("#EAF2FE", "#1459B8"),  # 蓝
+    ("#E7F5EC", "#14663B"),  # 绿
+    ("#FFF3DE", "#8A5600"),  # 杏黄
+    ("#EFEAFB", "#593AB0"),  # 紫
+    ("#E1F4F6", "#0A6478"),  # 青
+    ("#FDEDF2", "#A32D60"),  # 玫红
+    ("#EDF3FE", "#2E4FA8"),  # 靛蓝
+    ("#F1F6DE", "#4E690B"),  # 黄绿
+    ("#FDEDE4", "#9E440C"),  # 橙
+    ("#E9F9F1", "#0A6E4D"),  # 薄荷
+    ("#FDEBEA", "#A62633"),  # 珊红
+    ("#EEF1FB", "#4244B0"),  # 长春花
+]
+
+# 深色主题 12 组课程身份色（深沉彩底 + 亮柔前景色，全部 ≥ 6.7:1）
+COURSE_COLORS_DARK = [
+    ("#1B2D47", "#7CB8FF"),  # 蓝
+    ("#183326", "#6EE7A8"),  # 绿
+    ("#382A14", "#FCD377"),  # 杏黄
+    ("#2A2142", "#C4B5FD"),  # 紫
+    ("#15323A", "#67E8F9"),  # 青
+    ("#3B1E2E", "#F9A8D4"),  # 玫红
+    ("#1E2945", "#93B4FF"),  # 靛蓝
+    ("#283319", "#BEF264"),  # 黄绿
+    ("#3B2418", "#FDBA74"),  # 橙
+    ("#15352C", "#6EE7C7"),  # 薄荷
+    ("#3D1E22", "#FCA5A5"),  # 珊红
+    ("#232545", "#A5B4FC"),  # 长春花
 ]
 
 # 课表外名字（"学习通知"、旧学期作业课、老师人名）统一中性灰，
 # 不掺进课程身份色——动态页/作业页才不会满屏小彩灯。
-NEUTRAL_COLOR = ("#F1F2F4", "#6B7280")
+NEUTRAL_COLOR = ("#F1F2F4", "#5A5A60")
+NEUTRAL_COLOR_DARK = ("#2B2E36", "#B4B8C2")
 
+_dark_theme = False
 _course_color_map: dict[str, tuple[str, str]] = {}
+
+
+def set_dark_theme(is_dark: bool) -> None:
+    """切换课程身份色板（浅色/深色），供桌面助手深色模式闭环联动。"""
+    global _dark_theme
+    _dark_theme = bool(is_dark)
 
 
 def course_colors(lessons: list) -> dict[str, tuple[str, str]]:
     """全学期稳定配色：按课程首次出现顺序轮流取 12 色，
     学期 ≤12 门课时同屏绝不撞色。课表重新同步后由调用方重喂。"""
+    palette = COURSE_COLORS_DARK if _dark_theme else COURSE_COLORS
     m: dict[str, tuple[str, str]] = {}
     for les in lessons or []:
         n = str(les.get("name") or "").strip()   # name 恒 str 化：脏数据别炸整网格
         if n and n not in m:
-            m[n] = COURSE_COLORS[len(m) % len(COURSE_COLORS)]
+            m[n] = palette[len(m) % len(palette)]
     return m
 
 
@@ -349,9 +383,9 @@ def set_course_colors(m: dict) -> None:
 
 
 def course_color(name: str) -> tuple[str, str]:
-    """课程→(淡彩底, 深彩字)。课表内课程全局同一身份色；
-    查不到的名字给中性灰。"""
-    return _course_color_map.get((name or "").strip()) or NEUTRAL_COLOR
+    """课程→(彩底, 彩字)。课表内课程全局同一身份色；查不到的名字给中性灰。"""
+    neutral = NEUTRAL_COLOR_DARK if _dark_theme else NEUTRAL_COLOR
+    return _course_color_map.get((name or "").strip()) or neutral
 
 
 def expand_weeks(weeks_str: str) -> set[int]:
@@ -453,8 +487,13 @@ def week_grid(store, offset: int = 0, now: datetime | None = None) -> dict:
         length = int(les.get("length") or 1)
         name = les.get("name") or "?"
         bg, fg = course_color(name)
+        t_start = times[begin - 1][0].strftime("%H:%M") if 1 <= begin <= len(times) else ""
+        end_idx = min(begin + length - 2, len(times) - 1)
+        t_end = times[end_idx][1].strftime("%H:%M") if 0 <= end_idx < len(times) else ""
         blocks.append({"col": days.index(d), "node": begin, "len": length,
                        "name": name, "location": les.get("location") or "",
+                       "teacher": les.get("teacherName") or "",
+                       "timeRange": f"{t_start}-{t_end}" if t_start and t_end else "",
                        "bg": bg, "fg": fg})
         max_node = max(max_node, begin + length - 1)
 

@@ -72,7 +72,7 @@ Item {
                                 }
                                 Text {
                                     anchors.centerIn: parent; text: modelData
-                                    color: sel ? "#FFFFFF" : Ui.Theme.fg2
+                                    color: sel ? Ui.Theme.primaryFg : Ui.Theme.fg2
                                     font.pixelSize: Ui.Theme.fsCap
                                     font.weight: sel ? Font.DemiBold : Font.Normal
                                     font.family: Ui.Theme.fontFamily
@@ -98,7 +98,7 @@ Item {
                     height: expanded ? 20 + titleCol.height + bodyTxt.height + 16
                             : modelData.content !== "" ? 68 : 54
                     radius: Ui.Theme.radiusLg
-                    color: "#FFFFFF"
+                    color: Ui.Theme.card
                     Behavior on height {
                         NumberAnimation {
                             duration: 180; easing.type: Easing.Bezier
@@ -188,7 +188,7 @@ Item {
             Rectangle {
                 visible: page.shown.length === 0
                 width: parent.width; height: 88; radius: Ui.Theme.radiusLg
-                color: "#FFFFFF"
+                color: Ui.Theme.card
                 Column {
                     anchors.centerIn: parent; spacing: 6
                     Item {

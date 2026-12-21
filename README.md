@@ -69,13 +69,14 @@ pip install -r requirements.txt   # requests / pycryptodome / mcp / PySide6 / wi
 Python >= 3.10。也可以安装为命令（可选）：
 
 ```bash
-pip install -e .     # 得到 xuexitong-mcp / xuexitong-cli / xxt / xuexitong-assistant 四个命令
+pip install -e .                 # 装 CLI/MCP 核心依赖（得到 xuexitong-mcp / xuexitong-cli / xxt / xuexitong-assistant）
+pip install -e ".[assistant]"    # 额外安装 PySide6/QML 桌面助手依赖（并启用 xuexitong-desktop）
 ```
 
 > 装命令请用 `-e`（editable）。非 editable 的 `pip install .` 会把包复制进
-> `site-packages`，程序按包位置就找不到仓库根目录的 `config.json`，表现为
-> 「MCP 连得上、但每个工具都提示未提供凭据」。必须非 editable 安装时，
-> 用环境变量 `XXT_HOME` 指向放 `config.json` 的目录。
+> `site-packages`，程序按包位置就找不到仓库根目录的 `config.json`（此时数据目录默认回落到
+> `~/.xuexitong-cli` 或当前工作目录，绝不会往 `site-packages` 写 `store.json`）。
+> 推荐通过环境变量 `XXT_HOME` 显式指向放 `config.json` / `store.json` 的目录。
 
 ## 凭据配置（三选一，优先级从高到低）
 
@@ -164,7 +165,8 @@ python -m venv .venv
 - **DDL 渐进提醒**：截止前 3 天首次提及 → 1 天前提醒 → 4 小时前升级 → 1 小时前紧急，同一作业每个阶段只提醒一次；已完成/待批阅/手动忽略的作业永不打扰
 - **通知中心**：老师/学校通知落盘成列表（未读红点、点开看全文、本地已读）；巡检发现新通知按发件人分级弹
 - **人性化规则**：默认免打扰 23:00–07:30；正在上课时自动静默（下课补弹）；红色只留给紧急事项
-- **通知通道**：Windows 原生 Toast（进通知中心，**可点击直接跳到对应页面**；windows-toasts 优先、winotify 回退）+ 应用内时间线 + 可选邮件备份通道（SMTP 授权码，默认关）
+- **通知通道**：Windows 原生 Toast（进通知中心，**可点击直接跳到对应页面**；默认安装 `windows-toasts`，若手动安装了可选依赖 `winotify` 则作为回退通道）+ 应用内时间线 + 可选邮件备份通道（SMTP 授权码，默认关）
+- **浅色 / 深色 / 跟随系统**：完整 FLstyle 灰阶分层与高对比深浅双色板，`auto` 模式自动读取 Windows 系统主题（`AppsUseLightTheme`），详情窗设置页支持三段实时切换
 
 ### 悬浮窗（FLstyle 工具类设计语言）
 
@@ -174,7 +176,7 @@ python -m venv .venv
   - **课表**：周网格（时间轨当前节胶囊 + **当前时间红线**、连堂合并满铺色块、按住拖动翻周）
   - **作业**：DDL 看板（紧迫度变色、过期沉底）；**右键作业卡 → 在学习通打开 / 不再提醒**（自动复制作业名）
   - **动态**：巡检事件时间线（出分带分数、考试带时间）
-- **详情窗**（460×624，无框自绘标题栏：拖拽/置顶图钉/最小化/关闭）：动态 / 作业（悬停出「去交 ↗」「✕ 忽略」按钮，底部恢复入口）/ 考试+任务点 / 通知中心（全部·未读过滤）/ 设置（巡检间隔、免打扰、Toast、开机自启、**导出课表 .ics 到手机日历**、邮件）
+- **详情窗**（460×624，无框自绘标题栏：拖拽/置顶图钉/最小化/关闭）：动态 / 作业（悬停右侧淡出时间列显出「去交 ↗」「✕ 忽略」按钮，底部恢复入口）/ 考试+任务点 / 通知中心（全部·未读过滤）/ 设置（外观跟随系统/浅色/深色、巡检间隔、免打扰、Toast、开机自启、**导出课表 .ics 到手机日历**、邮件）
 - **单窗口在场**：小窗与详情窗同一时刻只显示一个——详情窗打开时小窗自动退场，关闭/最小化详情窗即回到小窗；详情窗位置记忆
 - **动效**：FLstyle 值渐变体系——开关窗淡入淡出、页切换交叉淡化、列表卡片错峰入场、分段器原位迁移、进度条宽度渐变（零位移）
 - **托盘常驻**：双击显隐小窗；右键菜单承载全部入口；单实例锁防双开（命名互斥量 + 具名管道双保险）；位置自动记忆
@@ -249,7 +251,7 @@ xxt ics -o 课表.ics           # 全学期课表导出日历
 
 - 旧版 tkinter 悬浮窗仍保留（`python -m xuexitong_mcp.widget`），新功能一律进 `assistant/`
 - 运行期状态文件 `settings.json`（含 SMTP 授权码）、`store.json`（巡检基线）、`widget_geometry.json` 均已 gitignore，绝不入库；模板见 `settings.example.json`
-- 可选 PyInstaller 打包（`pyinstaller --onedir --windowed assistant/app.py`，排除 QtWebEngine 后约 128MB）：数据目录取 exe 所在目录（或设 `XXT_HOME` 环境变量重定向），把 `config.json` 放 exe 旁即可独立运行；打包形态下首次登录态适配仍在迭代，自用推荐 venv + bat 方式
+- 可选 PyInstaller 打包（推荐直接用仓库内的 `pyinstaller XuexitongAssistant.spec`，或手动带 QML 资源参数 `pyinstaller --onedir --windowed --add-data "assistant/ui/qml;assistant/ui/qml" assistant/app.py`）：QML 资源目录与用户数据目录彻底解耦，数据目录取 exe 所在目录（或设 `XXT_HOME` 环境变量重定向），把 `config.json` 放 exe 旁即可独立运行；自用推荐 venv + bat 方式
 
 ## 旧版 tkinter 悬浮窗（v1，兼容保留）
 
@@ -273,7 +275,7 @@ python -m xuexitong_mcp.widget       # 或 pip install -e . 后运行 xuexitong-
 
 ## 注意事项
 
-- **风控**：学习通对高频请求有风控。本工具不主动加请求间隔（由 MCP 客户端调用频率天然决定），请不要用它做批量爬取、定时轮询间隔过短等操作。账号是自己的，封了别哭。
+- **风控与节流**：学习通对高频请求有风控。MCP / `xxt` 单次按需查询遵循人工或客户端调用节奏、不额外插等待（靠缓存与本学期课程过滤控量）；后台常驻巡检（`assistant/watcher.py`）则主动限速（课程间 0.8s、任务点 0.4s 节流，全量基线扫描每日 ≤1 次）。请不要把本工具改作批量爬取或把轮询间隔调得过短。
 - **只读声明**：所有工具均为 GET/查询语义，不提交任何表单。自动签到/刷课/答题类需求请绕行。
 - **cookie 失效**：会自动重登；若密码改了记得更新 config.json。
 - **课程匹配**：`course` 参数为课名模糊关键词（如 "数字电路"），多门课命中时取第一个匹配，建议先 `list_courses` 确认课名。
@@ -383,16 +385,33 @@ base 页：姓名（`aria-label="账号：X"`）、学校（`#siteName` title）
 
 ```
 xuexitong_mcp/
-├── client.py    # 接口层：会话 / 登录 / 重试 / 页面解析（返回结构化数据）
-├── server.py    # MCP 工具层：结构化数据 → 可读文本
-├── widget.py    # 桌面悬浮窗（可选，tkinter 标准库，零新增依赖）
-└── __main__.py  # python -m xuexitong_mcp 入口
-xuexitong_server.py  # 兼容旧配置的直接运行入口
-学习通小助手.bat    # Windows 双击启动桌面小助手（pythonw，无控制台）
-tests/              # 纯逻辑单测（零依赖：python tests/run_tests.py 会串跑
-                    #   run_tests.py(协议) + test_assistant.py(助手/CLI) +
-                    #   test_weekgrid.py(课表网格)，也各自兼容 pytest）
-pyproject.toml      # pip install -e . 打包配置（xuexitong-mcp / xuexitong-cli / xxt / xuexitong-assistant 四个命令）
+├── client.py          # 接口层：会话 / 登录 / 重试 / 原子写盘 / 页面解析（返回结构化数据）
+├── server.py          # MCP 工具层：16 个只读工具（结构化数据 → 可读文本）
+├── cli.py             # 命令行 xxt（只读查询 + 资料下载 + 管道自动 JSON）
+├── weekgrid.py        # 终端课表网格渲染纯函数（自适应终端宽度 + CJK/ANSI 对齐）
+├── widget.py          # 课表纯函数 + 旧版 tkinter 悬浮窗（兼容保留，零新增依赖）
+└── __main__.py        # python -m xuexitong_mcp 入口
+assistant/             # 桌面常驻助手 v4（PySide6 / QML）
+├── app.py             # 主程序：托盘 / 全局热键 / 巡检线程 / QML 引擎装配
+├── paths.py           # 统一数据目录定位（XXT_HOME > exe 目录 > 源码根）
+├── watcher.py         # 巡检引擎：增量对比 + 节流 + 分级告警
+├── watch.py           # 无 GUI 巡检 CLI（python -m assistant.watch）
+├── store.py           # 线程安全状态库（原子落盘：基线 / 时间线 / 缓存）
+├── snapshot.py        # UI 快照与视图模型（课表网格 / DDL / 考试 / 任务点 / 深浅色板）
+├── classify.py        # 新增内容与作业状态变化分级规则
+├── reminders.py       # DDL 渐进提醒 + 课前预备铃 + 上课/免打扰静默
+├── notify.py          # Windows Toast（windows-toasts 优先，winotify 可选回退）+ 可选邮件
+└── ui/
+    ├── bridge.py      # 悬浮小窗 QML 数据桥
+    ├── detail_bridge.py # 详情窗 QML 数据桥
+    ├── detail.py      # settings.json 读写与 Windows 开机自启注册表管理
+    ├── theme.py       # 系统深浅色探测（AppsUseLightTheme）与配色工具
+    └── qml/           # Main.qml / DetailWindow.qml / Today·Week·Hw·Events·Exam·NoticePage / Logo / Glyphs / Theme
+xuexitong_server.py    # 兼容旧配置的直接运行入口
+XuexitongAssistant.spec # PyInstaller 打包配置（含 assistant/ui/qml 资源）
+学习通小助手.bat        # Windows 双击启动桌面小助手（pythonw，无控制台）
+tests/                 # 零依赖纯逻辑单测（python tests/run_tests.py 串跑全部协议/助手/CLI/课表网格测试）
+pyproject.toml         # pip install -e . / pip install -e ".[assistant]" 打包配置
 ```
 
 ## License

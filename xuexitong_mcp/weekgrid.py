@@ -14,20 +14,30 @@ color(text, *styles) -> str，styles ∈ {bold, dim, red, green, yellow,
 cyan, gray}；传 None 时原样返回文本（纯文本渲染）。
 """
 
+import re
+import shutil
+import unicodedata
 from datetime import datetime, timedelta
 
-TERMINAL_WIDTH = 100   # 7 列课表在该终端宽度内自适应
+TERMINAL_WIDTH = 100   # 7 列课表默认基准宽度（兼容单测与固定宽度调用）
 MIN_COL_WIDTH = 10     # 日列最小显示宽度
 TIME_COL_WIDTH = 5     # 左侧时间轨 "HH:MM"
 COL_GAP = 2            # 列间两空格（不画竖线框，清爽风格）
 DAY_COUNT = 7
 MIN_RAIL_ROWS = 3      # 时间轨最少行数（垫太高会产生无内容的空行尾巴）
 DAY_NAMES = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+_ANSI_RE = re.compile(r"\033\[[0-9;]*m")
+
+
+def _char_width(ch: str) -> int:
+    if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me", "Cf"):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
 
 
 def _w(s):
-    """显示宽度：全角 2 / 半角 1（中文表格对齐的根基）。"""
-    return sum(2 if ord(ch) > 0x2E80 else 1 for ch in str(s))
+    """显示宽度：剥离 ANSI 色码，东亚宽字符 2 / 组合字符 0 / 其他 1。"""
+    return sum(_char_width(ch) for ch in _ANSI_RE.sub("", str(s)))
 
 
 def _clip(s, width):
@@ -36,9 +46,10 @@ def _clip(s, width):
     if _w(s) <= width:
         return s
     out, used = [], 0
+    limit = max(0, width - 2)
     for ch in s:
-        cw = 2 if ord(ch) > 0x2E80 else 1
-        if used + cw > width - 2:
+        cw = _char_width(ch)
+        if used + cw > limit:
             break
         out.append(ch)
         used += cw
@@ -52,14 +63,17 @@ def _as_date(v):
     return v.date() if isinstance(v, datetime) else v
 
 
-def render_week_grid(rows, week=None, monday=None, today=None, color=None):
+def render_week_grid(rows, week=None, monday=None, today=None, color=None,
+                     width=TERMINAL_WIDTH, header_rule=False):
     """渲染一周课表网格，返回多行字符串（不 print）。
 
     - 顶部 `第 N 教学周  MM/DD–MM/DD`：week/monday 任一为 None 就不画周头
     - 时间轨按课程 start.time() 对齐，同一轨行只放开始时刻相同的课；
       跨节次的课纵向合并，中间行画居中的续行符号 │
-    - 同天同节次撞课时每门一行缩进显示
+    - 同天同节次撞课时每门一行紧凑显示（不浪费前导列）
     - today 所在列：列头 cyan、课名 bold
+    - width：终端总宽；传 None 时自动读取当前终端宽度（默认回退 TERMINAL_WIDTH=100）
+    - header_rule：True 时在表头下方绘制细分隔线 ─
     """
     paint = color if color is not None else (lambda text, *styles: text)
     items = [r for r in (rows or []) if 1 <= int(r[0]) <= DAY_COUNT]
@@ -103,8 +117,8 @@ def render_week_grid(rows, week=None, monday=None, today=None, color=None):
         here = starts.get((col, r), [])
         for name, loc in here:
             bold = ("bold",) if col == today_col else ()
-            if len(here) >= 2:   # 撞课：每门一行缩进
-                lines.append((" " + name + (f"@{loc}" if loc else ""),
+            if len(here) >= 2:   # 撞课：每门一行紧凑显示，不浪费前导列
+                lines.append((name + (f"@{loc}" if loc else ""),
                               bold, False))
             else:
                 lines.append((name, bold, False))
@@ -112,14 +126,17 @@ def render_week_grid(rows, week=None, monday=None, today=None, color=None):
                     lines.append((loc, ("dim",), False))
         return lines
 
-    # ---- 列宽自适应：内容最大宽度夹在 [10, 100 宽度内可容纳值] ----
+    # ---- 列宽自适应：内容最大宽度夹在 [10, 终端宽度内可容纳值] ----
+    target_w = (shutil.get_terminal_size((TERMINAL_WIDTH, 24)).columns
+                if width is None else int(width))
     need = MIN_COL_WIDTH   # 表头 "周一 10/26" 恰为 10，被下限覆盖
     for col in range(DAY_COUNT):
         for r in range(n_rail):
             for text, _st, _c in cell_lines(col, r):
                 need = max(need, _w(text))
-    max_fit = (TERMINAL_WIDTH - TIME_COL_WIDTH - COL_GAP
-               - (DAY_COUNT - 1) * COL_GAP) // DAY_COUNT
+    max_fit = max(MIN_COL_WIDTH,
+                  (target_w - TIME_COL_WIDTH - COL_GAP
+                   - (DAY_COUNT - 1) * COL_GAP) // DAY_COUNT)
     colw = min(need, max_fit)
 
     def block(text, styles, width, align="left"):
@@ -145,6 +162,10 @@ def render_week_grid(rows, week=None, monday=None, today=None, color=None):
         cells.append(block(f"{DAY_NAMES[i]} {day:%m/%d}",
                            ("cyan",) if i == today_col else (), colw))
     out.append("  ".join(cells).rstrip())
+    if header_rule:
+        rule_w = (TIME_COL_WIDTH + COL_GAP
+                  + DAY_COUNT * colw + (DAY_COUNT - 1) * COL_GAP)
+        out.append(paint("─" * rule_w, "dim"))
 
     for r in range(n_rail):
         cols = [cell_lines(col, r) for col in range(DAY_COUNT)]

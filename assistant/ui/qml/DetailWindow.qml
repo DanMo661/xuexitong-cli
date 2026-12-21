@@ -33,18 +33,26 @@ Window {
         enterAnim.stop()
         exitAnim.restart()
     }
-    onVisibleChanged: if (visible) enterAnim.restart()
+    Component.onCompleted: Ui.Theme.setTheme(Bridge.themeMode, Bridge.systemDark)
+    onVisibleChanged: {
+        if (visible) {
+            setFlick.syncFromSettings()
+            enterAnim.restart()
+        } else {
+            Ui.Theme.setTheme(Bridge.themeMode, Bridge.systemDark)
+        }
+    }
     // 系统级关闭（Alt+F4 等）拦下，走统一退场
     onClosing: close => { close.accepted = false; root.requestClose() }
     // 任务栏/系统最小化 = 变回小窗，不在任务栏挂机
     onVisibilityChanged: if (visibility === Window.Minimized) root.requestClose()
 
-    // 阴影（金样实测：很轻——0 3 10 rgba(0,0,0,0.06) 量级）
+    // 阴影（浅色极轻 / 深色适度加浓）
     RectangularShadow {
         anchors.fill: card
         radius: card.radius
         color: "#000000"
-        opacity: 0.07
+        opacity: Ui.Theme.shadowOpacity
         blur: 14
         spread: 2
         offset: Qt.vector2d(0, 4)
@@ -172,13 +180,13 @@ Window {
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: 10; height: 10; thickness: 2
                                 kind: modelData[0]
-                                color: sel ? "#FFFFFF" : Ui.Theme.fg2
+                                color: sel ? Ui.Theme.primaryFg : Ui.Theme.fg2
                                 Behavior on color { ColorAnimation { duration: Ui.Theme.durSeg } }
                             }
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: modelData[1]
-                                color: sel ? "#FFFFFF" : Ui.Theme.fg2
+                                color: sel ? Ui.Theme.primaryFg : Ui.Theme.fg2
                                 font.pixelSize: Ui.Theme.fsBody
                                 font.weight: sel ? Font.DemiBold : Font.Normal
                                 font.family: Ui.Theme.fontFamily
@@ -194,24 +202,32 @@ Window {
             }
         }
 
-        // ===== 保存提示条（主色淡底胶囊，浮在页面区上）=====
+        // ===== 底部悬浮提示条（按 ok 区分成功蓝/失败红，不遮顶栏列表）=====
         Rectangle {
             id: toast
-            z: 10
+            property bool ok: true
+            z: 20
             visible: toastTxt.text !== ""
-            anchors.top: bar.bottom; anchors.topMargin: 8
-            anchors.left: bar.left; anchors.right: bar.right
-            height: 30; radius: 15
-            color: Ui.Theme.primarySoft
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: bar.currentIndex === 4 ? 66 : 20
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: Math.min(parent.width - 48, Math.max(112, toastTxt.implicitWidth + 32))
+            height: 32; radius: 16
+            color: toast.ok ? Ui.Theme.primary : Ui.Theme.danger
+            Behavior on color { ColorAnimation { duration: Ui.Theme.durFast } }
             Text {
                 id: toastTxt
                 anchors.centerIn: parent
-                color: Ui.Theme.primary; font.pixelSize: Ui.Theme.fsCap
+                width: parent.width - 24
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideRight
+                color: Ui.Theme.primaryFg; font.pixelSize: Ui.Theme.fsCap
+                font.weight: Font.Medium
                 font.family: Ui.Theme.fontFamily
             }
             Timer {
                 id: toastHide
-                interval: 2500
+                interval: 2600
                 onTriggered: toastTxt.text = ""
             }
         }
@@ -256,7 +272,7 @@ Window {
                                     (modelData.detail || "") !== ""
                                 height: hasDetail ? 64 : 52
                                 radius: Ui.Theme.radiusLg
-                                color: "#FFFFFF"
+                                color: Ui.Theme.card
                                 opacity: 0
                                 Component.onCompleted: tlStagger.start()
                                 SequentialAnimation {
@@ -315,6 +331,7 @@ Window {
                                         // 会撑爆卡片从后面卡片的间隙漏出来）
                                         text: {
                                             const s = (modelData.detail || "")
+                                                .replace(/https?:\/\/\S+/g, "链接")
                                                 .replace(/\s+/g, " ").trim()
                                             return s
                                         }
@@ -328,14 +345,15 @@ Window {
                                         elide: Text.ElideRight
                                     }
                                 }
-                                // 右：药丸 + 时间
-                                Column {
+                                // 右：药丸 + 时间（右对齐；ColumnLayout 合法对齐无锚点警告）
+                                ColumnLayout {
                                     id: tlRight
                                     anchors.right: parent.right; anchors.rightMargin: 12
                                     anchors.verticalCenter: parent.verticalCenter
                                     spacing: 3
                                     Rectangle {
-                                        width: tlTag.width + 12; height: 18; radius: 9
+                                        Layout.alignment: Qt.AlignRight
+                                        implicitWidth: tlTag.implicitWidth + 12; implicitHeight: 18; radius: 9
                                         color: modelData.priority === "high" ? Ui.Theme.dangerSoft
                                                : Ui.Theme.track
                                         Text {
@@ -347,6 +365,7 @@ Window {
                                         }
                                     }
                                     Text {
+                                        Layout.alignment: Qt.AlignRight
                                         text: modelData.time
                                         color: Ui.Theme.fg3; font.pixelSize: 9
                                         font.family: Ui.Theme.fontFamily
@@ -358,7 +377,7 @@ Window {
                         Rectangle {
                             visible: DBridge.timeline.length === 0
                             width: parent.width; height: 96; radius: Ui.Theme.radiusLg
-                            color: "#FFFFFF"
+                            color: Ui.Theme.card
                             Column {
                                 anchors.centerIn: parent; spacing: 6
                                 Item {
@@ -428,7 +447,7 @@ Window {
                             visible: !DBridge.hwFailed && DBridge.hw.length === 0
                                      && DBridge.hwIgnored === 0
                             width: parent.width; height: 96; radius: Ui.Theme.radiusLg
-                            color: "#FFFFFF"
+                            color: Ui.Theme.card
                             Column {
                                 anchors.centerIn: parent; spacing: 6
                                 Item {
@@ -462,9 +481,10 @@ Window {
                                 id: hwCard
                                 width: hwCol.width; height: 64
                                 radius: Ui.Theme.radiusLg
-                                color: "#FFFFFF"
-                                opacity: (modelData.urgency === "expired"
-                                          || modelData.urgency === "unknown") ? 0.62 : 1
+                                color: Ui.Theme.card
+                                readonly property bool isDim:
+                                    modelData.urgency === "expired"
+                                    || modelData.urgency === "unknown"
                                 readonly property color urgencyColor:
                                     modelData.urgency === "high" ? Ui.Theme.danger
                                     : modelData.urgency === "mid" ? Ui.Theme.warn
@@ -477,55 +497,20 @@ Window {
                                     anchors.bottom: parent.bottom; anchors.bottomMargin: 14
                                     radius: 1.5
                                     color: hwCard.urgencyColor
+                                    opacity: hwCard.isDim ? 0.62 : 1
                                 }
                                 HoverHandler { id: hwCardHover }
-                                // 悬停操作钮：去交（开学习通）/ ✕（从看板隐藏）
-                                Row {
-                                    anchors.top: parent.top; anchors.topMargin: 4
-                                    anchors.right: parent.right; anchors.rightMargin: 6
-                                    spacing: 4
-                                    Rectangle {
-                                        visible: hwCardHover.hovered
-                                        width: goTxt.width + 12; height: 18; radius: 9
-                                        color: Ui.Theme.primarySoft
-                                        Text {
-                                            id: goTxt
-                                            anchors.centerIn: parent; text: "去交 ↗"
-                                            color: Ui.Theme.primary
-                                            font.pixelSize: 9; font.weight: Font.Medium
-                                            font.family: Ui.Theme.fontFamily
-                                        }
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: DBridge.openHw(
-                                                modelData.url || modelData.courseUrl || "",
-                                                modelData.course, modelData.title)
-                                        }
-                                    }
-                                    Rectangle {
-                                        visible: hwCardHover.hovered
-                                        width: 18; height: 18; radius: 9
-                                        color: Ui.Theme.track
-                                        Text {
-                                            anchors.centerIn: parent; text: "✕"
-                                            color: Ui.Theme.fg2
-                                            font.pixelSize: 9
-                                            font.family: Ui.Theme.fontFamily
-                                        }
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: DBridge.ignoreHw(
-                                                modelData.course, modelData.title,
-                                                modelData.url || "")
-                                        }
-                                    }
+                                Rectangle {
+                                    anchors.fill: parent; radius: parent.radius
+                                    color: Ui.Theme.hoverOverlay
+                                    opacity: hwCardHover.hovered ? 1 : 0
+                                    Behavior on opacity { NumberAnimation { duration: Ui.Theme.durFast } }
                                 }
                                 Rectangle {
                                     x: 10; anchors.verticalCenter: parent.verticalCenter
                                     width: 28; height: 28; radius: 8
                                     color: modelData.cbg || Ui.Theme.track
+                                    opacity: hwCard.isDim ? 0.62 : 1
                                     Text {
                                         anchors.centerIn: parent
                                         text: modelData.course.length > 0 ? modelData.course[0] : "?"
@@ -536,9 +521,10 @@ Window {
                                 }
                                 Column {
                                     anchors.left: parent.left; anchors.leftMargin: 46
-                                    anchors.right: hwRight.left; anchors.rightMargin: 10
+                                    anchors.right: hwRightSlot.left; anchors.rightMargin: 10
                                     anchors.verticalCenter: parent.verticalCenter
                                     spacing: 3
+                                    opacity: hwCard.isDim ? 0.62 : 1
                                     Text {
                                         width: parent.width
                                         text: modelData.course
@@ -557,23 +543,83 @@ Window {
                                         maximumLineCount: 2
                                     }
                                 }
-                                Column {
-                                    id: hwRight
+                                // 右侧独立槽位：常态显截止时间，悬停淡出时间列并全透明显示操作钮（互不遮盖、不被 0.62 淡化）
+                                Item {
+                                    id: hwRightSlot
                                     anchors.right: parent.right; anchors.rightMargin: 12
                                     anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 3
-                                    Text {
-                                        text: modelData.deadlineLabel
-                                        color: Ui.Theme.fg2; font.pixelSize: Ui.Theme.fsSub
-                                        font.family: Ui.Theme.fontFamily
+                                    width: Math.max(hwRight.implicitWidth, hwActions.implicitWidth)
+                                    height: parent.height
+                                    ColumnLayout {
+                                        id: hwRight
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: 3
+                                        opacity: hwCardHover.hovered ? 0 : (hwCard.isDim ? 0.62 : 1)
+                                        Behavior on opacity { NumberAnimation { duration: Ui.Theme.durFast } }
+                                        Text {
+                                            Layout.alignment: Qt.AlignRight
+                                            text: modelData.deadlineLabel
+                                            color: Ui.Theme.fg2; font.pixelSize: Ui.Theme.fsSub
+                                            font.family: Ui.Theme.fontFamily
+                                        }
+                                        Text {
+                                            Layout.alignment: Qt.AlignRight
+                                            text: modelData.remainText
+                                            color: modelData.urgency === "high" ? Ui.Theme.danger
+                                                   : modelData.urgency === "mid" ? Ui.Theme.warn
+                                                   : Ui.Theme.fg2
+                                            font.pixelSize: Ui.Theme.fsSub; font.weight: Font.Medium
+                                            font.family: Ui.Theme.fontFamily
+                                        }
                                     }
-                                    Text {
-                                        text: modelData.remainText
-                                        color: modelData.urgency === "high" ? Ui.Theme.danger
-                                               : modelData.urgency === "mid" ? Ui.Theme.warn
-                                               : Ui.Theme.fg2
-                                        font.pixelSize: Ui.Theme.fsSub; font.weight: Font.Medium
-                                        font.family: Ui.Theme.fontFamily
+                                    Row {
+                                        id: hwActions
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: 6
+                                        opacity: hwCardHover.hovered ? 1 : 0
+                                        visible: opacity > 0.01
+                                        Behavior on opacity { NumberAnimation { duration: Ui.Theme.durFast } }
+                                        Rectangle {
+                                            width: goTxt.implicitWidth + 14; height: 24; radius: 12
+                                            color: goHover.hovered ? Ui.Theme.primary : Ui.Theme.primarySoft
+                                            Behavior on color { ColorAnimation { duration: Ui.Theme.durFast } }
+                                            HoverHandler { id: goHover }
+                                            Text {
+                                                id: goTxt
+                                                anchors.centerIn: parent; text: "去交 ↗"
+                                                color: goHover.hovered ? Ui.Theme.primaryFg : Ui.Theme.primary
+                                                font.pixelSize: 10; font.weight: Font.Medium
+                                                font.family: Ui.Theme.fontFamily
+                                            }
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: DBridge.openHw(
+                                                    modelData.url || modelData.courseUrl || "",
+                                                    modelData.course, modelData.title)
+                                            }
+                                        }
+                                        Rectangle {
+                                            width: 24; height: 24; radius: 12
+                                            color: igHover.hovered ? Ui.Theme.dangerSoft : Ui.Theme.track
+                                            Behavior on color { ColorAnimation { duration: Ui.Theme.durFast } }
+                                            HoverHandler { id: igHover }
+                                            Text {
+                                                anchors.centerIn: parent; text: "✕"
+                                                color: igHover.hovered ? Ui.Theme.danger : Ui.Theme.fg2
+                                                font.pixelSize: 10
+                                                font.family: Ui.Theme.fontFamily
+                                            }
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: DBridge.ignoreHw(
+                                                    modelData.course, modelData.title,
+                                                    modelData.url || "")
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -637,12 +683,12 @@ Window {
                     property string smtpUser
                     property string smtpPass
 
-                    Component.onCompleted: {
-                        const s = DBridge.settings
-                        theme = s.theme || "light"
+                    function syncFromSettings() {
+                        const s = DBridge.settings || ({})
+                        theme = s.theme || "auto"
                         interval = s.scan_interval_min || 30
                         toastOn = s.toast_enabled !== false
-                        dnd = s.dnd || "23:00-07:30"
+                        dnd = s.dnd !== undefined ? s.dnd : "23:00-07:30"
                         autostart = s.autostart === true
                         emailOn = s.email_enabled === true
                         emailTo = s.email_to || ""
@@ -650,6 +696,8 @@ Window {
                         smtpUser = s.smtp_user || ""
                         smtpPass = s.smtp_pass || ""
                     }
+
+                    Component.onCompleted: syncFromSettings()
 
                     Column {
                         id: setCol
@@ -681,23 +729,60 @@ Window {
                         // 常规
                         Rectangle {
                             width: parent.width; radius: Ui.Theme.radiusLg
-                            color: "#FFFFFF"
+                            color: Ui.Theme.card
                             height: genCol.height + 16
                             Column {
                                 id: genCol
                                 x: 14; y: 8; width: parent.width - 28; spacing: 0
 
-                                Row {
-                                    width: parent.width; height: 44
-                                    Item {
-                                        width: 96; height: parent.height
-                                        Text {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: "巡检间隔"; color: Ui.Theme.fg
-                                            font.pixelSize: Ui.Theme.fsBody; font.family: Ui.Theme.fontFamily
+                                SetRow {
+                                    label: "外观"
+                                    // 三段切换器：跟随系统 / 浅色 / 深色（点击实时预览，保存落盘）
+                                    Rectangle {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 210; height: 30; radius: 15
+                                        color: Ui.Theme.track
+                                        Row {
+                                            anchors.fill: parent
+                                            anchors.margins: 3
+                                            spacing: 2
+                                            Repeater {
+                                                model: [["auto", "跟随系统"], ["light", "浅色"], ["dark", "深色"]]
+                                                delegate: Item {
+                                                    width: (parent.width - 4) / 3
+                                                    height: parent.height
+                                                    readonly property bool sel: setFlick.theme === modelData[0]
+                                                    Rectangle {
+                                                        anchors.fill: parent; radius: 12
+                                                        color: sel ? Ui.Theme.primary : "transparent"
+                                                        Behavior on color { ColorAnimation { duration: Ui.Theme.durSeg } }
+                                                    }
+                                                    Text {
+                                                        anchors.centerIn: parent
+                                                        text: modelData[1]
+                                                        color: sel ? Ui.Theme.primaryFg : Ui.Theme.fg2
+                                                        font.pixelSize: Ui.Theme.fsCap
+                                                        font.weight: sel ? Font.DemiBold : Font.Normal
+                                                        font.family: Ui.Theme.fontFamily
+                                                        Behavior on color { ColorAnimation { duration: Ui.Theme.durSeg } }
+                                                    }
+                                                    MouseArea {
+                                                        anchors.fill: parent
+                                                        cursorShape: Qt.PointingHandCursor
+                                                        onClicked: {
+                                                            setFlick.theme = modelData[0]
+                                                            Ui.Theme.setTheme(modelData[0], Bridge.systemDark)
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
-                                    // 步进器 = 输入轨（白卡上变暗一档），按钮 hover 井色
+                                }
+                                SetSep {}
+                                SetRow {
+                                    label: "巡检间隔"
+                                    // 步进器 = 输入轨，按钮 hover 井色（走 SetRow 消除 8px 左偏）
                                     Rectangle {
                                         width: 130; height: 32; radius: Ui.Theme.radiusSm
                                         color: Ui.Theme.track
@@ -748,7 +833,9 @@ Window {
                                 SetRow {
                                     label: "免打扰时段"
                                     Field {
+                                        anchors.verticalCenter: parent.verticalCenter
                                         width: 160; text: setFlick.dnd
+                                        placeholder: "留空=关闭免打扰"
                                         onTextChanged: setFlick.dnd = text
                                     }
                                 }
@@ -756,6 +843,7 @@ Window {
                                 SetRow {
                                     label: "桌面弹窗"
                                     SetSwitch {
+                                        anchors.verticalCenter: parent.verticalCenter
                                         checked: setFlick.toastOn
                                         onToggled: setFlick.toastOn = checked
                                     }
@@ -764,6 +852,7 @@ Window {
                                 SetRow {
                                     label: "开机自启"
                                     SetSwitch {
+                                        anchors.verticalCenter: parent.verticalCenter
                                         checked: setFlick.autostart
                                         onToggled: setFlick.autostart = checked
                                     }
@@ -781,10 +870,13 @@ Window {
                                 SetSep {}
                                 SetRow {
                                     label: "课表到手机"
-                                    // 白卡上的次级按钮 = 轨色胶囊
+                                    // 卡片上的次级按钮 = 轨色胶囊
                                     Rectangle {
+                                        anchors.verticalCenter: parent.verticalCenter
                                         width: icsTxt.width + 22; height: 28; radius: 14
-                                        color: Ui.Theme.track
+                                        color: icsHover.hovered ? Ui.Theme.well : Ui.Theme.track
+                                        Behavior on color { ColorAnimation { duration: Ui.Theme.durFast } }
+                                        HoverHandler { id: icsHover }
                                         Text {
                                             id: icsTxt
                                             anchors.centerIn: parent
@@ -828,7 +920,7 @@ Window {
                         // 邮件提醒
                         Rectangle {
                             width: parent.width; radius: Ui.Theme.radiusLg
-                            color: "#FFFFFF"
+                            color: Ui.Theme.card
                             height: mailCol.height + 16
                             Column {
                                 id: mailCol
@@ -836,6 +928,7 @@ Window {
                                 SetRow {
                                     label: "重要事项发邮件"
                                     SetSwitch {
+                                        anchors.verticalCenter: parent.verticalCenter
                                         checked: setFlick.emailOn
                                         onToggled: setFlick.emailOn = checked
                                     }
@@ -844,6 +937,7 @@ Window {
                                 SetRow {
                                     label: "收件邮箱"
                                     Field {
+                                        anchors.verticalCenter: parent.verticalCenter
                                         width: 200; text: setFlick.emailTo
                                         placeholder: "someone@qq.com"
                                         onTextChanged: setFlick.emailTo = text
@@ -853,6 +947,7 @@ Window {
                                 SetRow {
                                     label: "SMTP 服务器"
                                     Field {
+                                        anchors.verticalCenter: parent.verticalCenter
                                         width: 200; text: setFlick.smtpHost
                                         placeholder: "smtp.qq.com"
                                         onTextChanged: setFlick.smtpHost = text
@@ -862,6 +957,7 @@ Window {
                                 SetRow {
                                     label: "发件账号"
                                     Field {
+                                        anchors.verticalCenter: parent.verticalCenter
                                         width: 200; text: setFlick.smtpUser
                                         onTextChanged: setFlick.smtpUser = text
                                     }
@@ -870,6 +966,7 @@ Window {
                                 SetRow {
                                     label: "授权码"
                                     Field {
+                                        anchors.verticalCenter: parent.verticalCenter
                                         width: 200; text: setFlick.smtpPass
                                         echoMode: TextInput.Password
                                         onTextChanged: setFlick.smtpPass = text
@@ -891,7 +988,7 @@ Window {
                     HoverHandler { id: saveHover }
                     Text {
                         anchors.centerIn: parent; text: "保存设置"
-                        color: "#FFFFFF"; font.pixelSize: Ui.Theme.fsTitle; font.weight: Font.DemiBold
+                        color: Ui.Theme.primaryFg; font.pixelSize: Ui.Theme.fsTitle; font.weight: Font.DemiBold
                         font.family: Ui.Theme.fontFamily
                     }
                     MouseArea {
@@ -966,7 +1063,7 @@ Window {
                     width: 22; height: 22; radius: 11
                     y: (parent.height - height) / 2
                     x: sw.checked ? parent.width - width - 3 : 3
-                    color: sw.checked ? "#FFFFFF" : Ui.Theme.fg3
+                    color: sw.checked ? Ui.Theme.primaryFg : Ui.Theme.fg3
                     Behavior on x { NumberAnimation { duration: 120 } }
                 }
             }
@@ -988,7 +1085,7 @@ Window {
             Behavior on color { ColorAnimation { duration: Ui.Theme.durFast } }
             HoverHandler { id: wbHover }
             readonly property color glyph: kind === "close" && wbHover.hovered
-                   ? "#FFFFFF"
+                   ? Ui.Theme.primaryFg
                    : wb.busy || wb.active ? Ui.Theme.primary : Ui.Theme.fg2
             // 刷新：⟳ 字符（实机渲染已验证）
             Text {
@@ -1048,20 +1145,13 @@ Window {
             }
         }
 
-        // 保存成功后自动收起详情窗（提示闪一下再关，失败则留着改）
-        Timer {
-            id: saveCloseTimer
-            interval: 800
-            onTriggered: root.requestClose()
-        }
-
         Connections {
             target: DBridge
             function onTabRequested(i) { root.setTab(i) }
-            function onSettingsApplied(msg) {
+            function onSettingsApplied(msg, ok) {
+                toast.ok = (ok !== false)
                 toastTxt.text = msg
                 toastHide.restart()
-                if (msg === "已保存") saveCloseTimer.restart()
             }
         }
     }
