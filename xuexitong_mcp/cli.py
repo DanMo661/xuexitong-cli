@@ -16,6 +16,7 @@
   xxt hw                        # 待交作业截止看板（本学期）
   xxt hw --course 数字信号        # 只看一门课的作业
   xxt hw-ls 数字信号 / hw-info 数字信号 1  # 单门课作业列表 / 单份作业详情
+  xxt hw-questions 数字信号 1 --images ./figures  # 查看题干并保存题图
   xxt exam / notice / progress  # 考试 / 通知（--kw 关键词）/ 任务点
   xxt chapters 数字信号处理       # 章节任务点明细（哪章还没刷完）
   xxt materials 数字信号处理 --find 实验
@@ -757,6 +758,44 @@ def _hw_info_lines(d: dict) -> list[str]:
     return [_row([k, val], [10, 44]) for k, val in rows]
 
 
+def cmd_hw_questions(a) -> int:
+    """预览可见题目，仅在指定目录时下载题图。"""
+    from .client import _open_download
+    from .questions import PreviewError, preview
+
+    cli = _client()
+    _login_or_die(cli)
+    try:
+        result, images = preview(cli, a.course, a.index, a.title, bool(a.images), a.clazzid)
+    except PreviewError as exc:
+        _stderr(str(exc))
+        return 1
+    except Exception:
+        _stderr("读取作业预览失败，请检查网络或登录状态。")
+        return 1
+    result["files"] = []
+    if images:
+        Path(a.images).mkdir(parents=True, exist_ok=True)
+        for i, (fmt, data) in enumerate(images, 1):
+            with _open_download(a.images, f"question-{i}.{fmt}") as out:
+                out.write(data)
+                result["files"].append(out.name)
+    if a.json:
+        _print_json(result)
+    else:
+        print(result["title"], result["status"])
+        for q in result["items"]:
+            print(f"{q['number']}. {q['stem']}")
+            for option in q["options"]:
+                print("  ", option)
+        for i, path in enumerate(result["files"], 1):
+            print(f"[图{i}] {path}")
+        for key in ("warning", "stopped"):
+            if key in result:
+                _stderr(result[key])
+    return 1 if "stopped" in result else 0
+
+
 def cmd_hw_info(a) -> int:
     if a.index < 1:   # 纯参数校验先于登录探测，错参数不付网络请求
         _stderr("序号从 1 开始")
@@ -1229,6 +1268,15 @@ def build_parser() -> argparse.ArgumentParser:
                    help="同名多班时按班号选课（courses 输出里的 clazzid）")
     s.add_argument("--json", action="store_true", help="输出 JSON（脚本/agent 友好）")
     s.set_defaults(fn=cmd_hw_info)
+
+    s = sub.add_parser("hw-questions", help="只读预览题干、选项和题图")
+    s.add_argument("course", help="课名关键词")
+    s.add_argument("index", type=int, help="hw-ls 中的作业序号")
+    s.add_argument("--clazzid", default="", help="同名课程的班号")
+    s.add_argument("--title", default="", help="核对原样作业标题")
+    s.add_argument("--images", metavar="DIR", help="将题图保存到指定目录，默认只显示占位")
+    s.add_argument("--json", action="store_true", help="输出 JSON")
+    s.set_defaults(fn=cmd_hw_questions)
 
     s = sub.add_parser("exam", help="考试安排（本学期）")
     s.add_argument("--all", action="store_true", help="显示全部（含往年）")

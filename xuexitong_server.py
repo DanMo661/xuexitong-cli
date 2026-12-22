@@ -5,7 +5,7 @@ r"""直接运行入口（兼容旧 MCP 配置写法）。
 （client.py 接口层 + server.py 工具层），行为与旧单文件版兼容。
 新装推荐用 `pip install -e .` 后运行 `xuexitong-mcp` 或 `python -m xuexitong_mcp`。
 
-工具总览（16 个，全部只读查询）：
+工具总览（17 个，全部只读查询）：
     login            登录并持久化会话
     get_profile      个人资料（姓名/学校/uid/fid）
     get_schedule     本学期课表（可选按周过滤；周过滤时显示真实日期）
@@ -16,6 +16,7 @@ r"""直接运行入口（兼容旧 MCP 配置写法）。
     download_material 下载资料文件（流式写盘）
     list_homework    课程作业列表（含提交状态与进度）
     get_homework_detail 单份作业详情（题量/满分/作答起止时间/得分）
+    get_homework_questions 只读预览作业题干、选项和题图
     get_homework_deadlines 全课程未交作业截止看板（按紧急排序）
     list_exams       全校考试安排
     list_chapters    课程章节与任务点完成进度
