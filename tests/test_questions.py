@@ -167,6 +167,32 @@ class QuestionsTest(unittest.TestCase):
         self.assertNotIn("private", blocks[0].text)
         self.assertEqual(base64.b64decode(blocks[1].data), PNG)
 
+    def test_view_redirect_allowed_and_dowork_rejected(self):
+        view_url = TASK.replace("/task", "/view")
+        r302 = Mock(status_code=302, headers={"Location": view_url})
+        ctx302 = Mock()
+        ctx302.__enter__ = Mock(return_value=r302)
+        ctx302.__exit__ = Mock(return_value=False)
+        r200 = Mock(status_code=200, text=PAGE, headers={})
+        ctx200 = Mock()
+        ctx200.__enter__ = Mock(return_value=r200)
+        ctx200.__exit__ = Mock(return_value=False)
+        self.get.side_effect = [ctx302, ctx200]
+        result, _ = questions.preview(self.client, "测试课", 1)
+        self.assertEqual(len(result["items"]), 1)
+        self.assertEqual(self.get.call_count, 2)
+
+        # 跳向 /dowork 仍必须拒绝
+        r_bad = Mock(status_code=302, headers={"Location": TASK.replace("/task", "/dowork")})
+        ctx_bad = Mock()
+        ctx_bad.__enter__ = Mock(return_value=r_bad)
+        ctx_bad.__exit__ = Mock(return_value=False)
+        self.get.reset_mock()
+        self.get.side_effect = [ctx_bad]
+        with self.assertRaises(questions.PreviewError):
+            questions.preview(self.client, "测试课", 1)
+        self.get.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

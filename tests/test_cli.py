@@ -195,17 +195,24 @@ def test_cli_parser_json_registered_everywhere():
     """回归：各查询子命令均注册 --json。"""
     from xuexitong_mcp import cli as xxt
     p = xxt.build_parser()
-    for argv in [["courses", "--json"], ["whoami", "--json"],
-                 ["status", "--json"], ["today", "--json"],
-                 ["next", "--json"], ["week", "1", "--json"],
-                 ["hw", "--json"], ["hw-ls", "x", "--json"],
-                 ["hw-info", "x", "1", "--json"],
+    for argv in [["login", "--json"], ["refresh", "--json"],
+                 ["digest", "--json"], ["courses", "--json"],
+                 ["whoami", "--json"], ["status", "--json"],
+                 ["today", "--json"], ["next", "--json"],
+                 ["week", "1", "--json"], ["hw", "--days", "7", "--json"],
+                 ["hw-ls", "x", "--json"], ["hw-info", "x", "1", "--json"],
                  ["hw-questions", "x", "1", "--json"],
-                 ["exam", "--json"], ["notice", "--json"],
-                 ["progress", "--json"], ["chapters", "x", "--json"],
-                 ["materials", "x", "--json"], ["pan", "--json"]]:
+                 ["active", "x", "--ongoing", "--json"],
+                 ["exam", "--course", "数", "--json"],
+                 ["notice", "--type", "work", "--json"],
+                 ["progress", "--all", "--json"],
+                 ["chapters", "x", "--clazzid", "123", "--json"],
+                 ["materials", "x", "--clazzid", "123", "--folder", "9", "--json"],
+                 ["pan", "--json"]]:
         a = p.parse_args(argv)
         assert a.json is True, argv
+    a = p.parse_args(["download", "x", "--clazzid", "123", "--find", "a", "-o", "b.pdf"])
+    assert a.clazzid == "123" and a.name == "b.pdf"
     a = p.parse_args(["week", "2", "--grid"])
     assert a.grid is True and a.week == 2
     a = p.parse_args(["notice", "--kw", "考试"])
@@ -237,6 +244,103 @@ def test_cli_weekgrid_module_pure():
     assert "数字信号" in text and "…" in text
     assert "08:00" in text
     assert render_week_grid([], color=None)
+
+
+def test_cross_year_homework_deadline():
+    """跨年作业：作答时间含 YYYY-MM-DD HH:MM 能正确解析与排序。"""
+    from datetime import date
+    from xuexitong_mcp.client import nearest_datetime_for, parse_homework_detail
+    html = "<p>作业详情 期末大作业 题量：3 满分：100 作答时间: 12-21 09:40 至 2027-01-04 23:59 未提交</p>"
+    d = parse_homework_detail(html)
+    assert d["start_time"] == "12-21 09:40"
+    assert d["deadline"] == "2027-01-04 23:59"
+    dt_full = nearest_datetime_for(d["deadline"], date(2026, 12, 24))
+    assert dt_full == datetime(2027, 1, 4, 23, 59)
+
+
+def test_parse_activities_and_notice_attachments():
+    import json
+    from xuexitong_mcp.client import (
+        notice_time_str, parse_activities, parse_notice_attachments)
+    acts = parse_activities({
+        "result": 1,
+        "data": {"activeList": [
+            {"id": 1001, "activeType": 2, "otherId": "4", "nameOne": "位置签到",
+             "status": 1, "userStatus": 0, "attendNum": 42, "releaseNum": 60,
+             "startTime": 1764212460000, "nameFour": "11-27 11:01"},
+            {"id": 1002, "activeType": 42, "nameOne": "随堂测1",
+             "status": 2, "userStatus": 1, "attendNum": 58, "nameFour": "11-20 10:00"},
+        ]},
+    })
+    assert len(acts) == 2
+    assert acts[0]["type_name"] == "位置签到" and acts[0]["status"] == "进行中"
+    assert acts[0]["participated"] is False and acts[0]["attend_num"] == 42
+    assert acts[1]["type_name"] == "随堂测验" and acts[1]["participated"] is True
+
+    raw_att = json.dumps([{"attachmentType": 25, "att_web": {
+        "examOrWork": "work", "examOrWorkId": 99, "courseId": 11,
+        "clazzId": 22, "title": "<b>实验五</b>"}}])
+    atts = parse_notice_attachments(raw_att)
+    assert atts == [{"kind": "work", "title": "实验五",
+                     "course_id": "11", "clazz_id": "22", "target_id": "99"}]
+    assert notice_time_str({"completeTime": "2026-12-20 08:30:11"}) == "2026-12-20 08:30"
+
+
+def test_progress_all_failed_not_false_done():
+    """回归：所有课程拉取失败时 cmd_progress 不得误报任务点全部完成。"""
+    import io
+    from contextlib import redirect_stderr, redirect_stdout
+    from unittest.mock import Mock, patch
+    from xuexitong_mcp import cli as xxt
+    fake = Mock()
+    fake.ensure_login.return_value = Mock(ok=True, msg="ok")
+    fake.fetch_progress_overview.return_value = [
+        {"course": "课A", "done": None, "total": None, "error": "网络超时"},
+    ]
+    args = xxt.build_parser().parse_args(["progress", "--all-courses"])
+    out, err = io.StringIO(), io.StringIO()
+    with patch.object(xxt, "_client", return_value=fake), \
+         redirect_stdout(out), redirect_stderr(err):
+        rc = xxt.cmd_progress(args)
+    assert rc == 1
+    assert "全部完成" not in out.getvalue()
+    assert "课A" in err.getvalue()
+
+
+def test_mcp_new_tools_and_unread_fix():
+    """验证新增 MCP 工具与未读通知 '0' 标记修复、截止看板失败透传。"""
+    from unittest.mock import Mock, patch
+    from xuexitong_mcp import server
+    fake = Mock()
+    fake.ensure_login.return_value = Mock(ok=True, msg="ok")
+    fake.find_course.return_value = {"name": "数字信号", "courseid": "1", "clazzid": "9", "cpi": "2"}
+    fake.fetch_activities.return_value = [
+        {"id": "1", "type_id": 2, "type_name": "普通签到", "title": "签到",
+         "status_code": 1, "status": "进行中", "participated": False,
+         "time": "12-24 10:00", "start_time": "", "end_time": "",
+         "attend_num": 30, "release_num": 50},
+    ]
+    fake.fetch_notices.return_value = [
+        {"title": "作业发布", "createrName": "王老师", "sendTime": "2026-12-24 09:00:00",
+         "isread": "0", "content": "<p>按时提交</p>",
+         "attachment": '[{"attachmentType":25,"att_web":{"examOrWork":"work","title":"实验6"}}]'},
+    ]
+
+    def _fake_deadlines(course=None, horizon_days=90, only_courses=None, errors=None):
+        if errors is not None:
+            errors.append("体育课")
+        return []
+
+    fake.fetch_deadline_overview.side_effect = _fake_deadlines
+    with patch.object(server, "_client", return_value=fake):
+        act_txt = server.list_course_activities("数字信号", ongoing_only=True, clazzid="9")
+        assert "普通签到" in act_txt and "进行中" in act_txt and "未参与" in act_txt
+        notice_txt = server.list_notices(unread_only=True)
+        assert "[未读]" in notice_txt and "[work] 实验6" in notice_txt
+        dl_txt = server.get_homework_deadlines()
+        assert "体育课" in dl_txt
+        st_txt = server.get_status()
+        assert "数据目录" in st_txt
 
 
 if __name__ == "__main__":

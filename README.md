@@ -6,27 +6,32 @@
 
 全部接口均经真实账号实测验证（2026-09 ～ 2026-10）。
 
-## 工具列表（17 个）
+## 工具列表（22 个）
 
 | 工具 | 功能 | 关键参数 |
 |---|---|---|
 | `login` | 登录并持久化会话 | `phone?`, `password?` |
+| `get_status` | 本机状态（数据目录/凭据/cookie/课表缓存，零网络） | 无 |
 | `get_profile` | 个人资料（姓名/学校/uid/fid/学年学期） | 无 |
+| `get_today_schedule` | 今日课表（含上课状态，优先本地缓存） | 无 |
+| `get_next_lesson` | 下一节课 + 倒计时（跨天跨周，优先本地缓存） | `horizon_days?` |
+| `get_daily_brief` | 今日简报（今日课表 + 下节课 + 近期截止 + 最新通知） | `offline?`, `horizon_days?`, `notice_limit?` |
 | `get_schedule` | 课表；传 `week` 看某一周（含真实日期），不传看全学期汇总 | `week?` |
 | `export_schedule_ics` | 全学期课表导出 .ics 日历（学校真实节次时间，含课前 30 分钟提醒） | `save_dir`, `filename?` |
 | `list_courses` | 我学的全部课程（含 courseid/clazzid/cpi） | 无 |
-| `list_materials` | 课程资料区文件列表，支持文件夹逐层下钻 | `course`，`folder_data_id?`，`folder_enc?` |
-| `find_materials` | 资料区按关键词递归搜索（免一层层翻文件夹） | `course`, `keyword`, `max_depth?` |
-| `download_material` | 下载资料文件到本地 | `course`, `data_id`, `save_dir`, `filename?` |
-| `list_homework` | 课程作业列表（序号/名称/提交状态/完成进度） | `course` |
-| `get_homework_detail` | 单份作业详情（题量/满分/作答起止时间/得分） | `course`, `index` |
+| `list_materials` | 课程资料区文件列表，支持文件夹逐层下钻 | `course`, `folder_data_id?`, `folder_enc?`, `clazzid?` |
+| `find_materials` | 资料区按关键词递归搜索（免一层层翻文件夹） | `course`, `keyword`, `max_depth?`, `clazzid?` |
+| `download_material` | 下载资料文件到本地 | `course`, `data_id`, `save_dir`, `filename?`, `clazzid?` |
+| `list_homework` | 课程作业列表（序号/名称/提交状态/完成进度） | `course`, `clazzid?` |
+| `get_homework_detail` | 单份作业详情（题量/满分/作答起止时间/得分） | `course`, `index`, `clazzid?` |
 | `get_homework_questions` | 预览题干、选项和题图 | `course`, `index`, `title?`, `include_images?`, `clazzid?` |
-| `get_homework_deadlines` | 全课程未交作业截止看板（未来→已过期排序；逐份查详情，稍慢） | `course?`, `horizon_days?` |
-| `list_exams` | 全校考试安排（时间/时长/状态/分数） | 无 |
-| `list_chapters` | 课程章节树 + 任务点完成进度 | `course` |
-| `get_progress_overview` | 全课程任务点进度一览（未完成多的在前；逐课查询，稍慢） | 无 |
-| `list_notices` | 通知中心（支持关键词过滤/未读过滤，正文摘要 160 字） | `unread_only?`, `limit?`, `keyword?` |
-| `list_pan_files` | 个人云盘文件列表，支持文件夹下钻 | `folder_id?` |
+| `get_homework_deadlines` | 未交作业截止看板（未来→已过期排序；支持仅本学期） | `course?`, `horizon_days?`, `current_term_only?` |
+| `list_course_activities` | 课堂活动记录（签到/随堂测验/投票/抢答与参与状态） | `course`, `ongoing_only?`, `clazzid?` |
+| `list_exams` | 考试安排（时间/时长/状态/分数；支持课名/本学期过滤） | `course?`, `current_term_only?` |
+| `list_chapters` | 课程章节树 + 任务点完成进度 | `course`, `todo_only?`, `clazzid?` |
+| `get_progress_overview` | 课程任务点进度一览（未完成多的在前；支持仅本学期） | `current_term_only?` |
+| `list_notices` | 通知中心（支持关键词/未读/附件类型过滤与全文展开） | `unread_only?`, `limit?`, `keyword?`, `full?`, `attachment_type?` |
+| `list_pan_files` | 个人云盘文件列表（自动翻页），支持文件夹下钻 | `folder_id?` |
 
 ### 用法示例
 
@@ -148,27 +153,30 @@ D:/Python/python.exe D:/path/to/xuexitong-cli/xuexitong_server.py
 不打开浏览器，终端里直接查——像 bili-cli 之于 B 站。安装（`pip install -e .`）后两个入口等价：`xuexitong-cli` / `xxt`，也可以 `python -m xuexitong_mcp.cli` 直跑。凭据与 MCP 共用同一份 `config.json`；本学期课表自动缓存到本地 `store.json`（首次冷拉约十几秒，之后零网络）。
 
 ```bash
+xxt login                     # 显式登录并保存会话 cookie（支持 --phone/--password）
 xxt status                    # 本机状态（缓存年龄/凭据/学期锚点，零网络；--probe 真探测）
+xxt refresh                   # 强制刷新全学期课表缓存（store.json）
+xxt digest [--offline]        # 今日简报（课表 + 下节课 + 近期截止 + 最新通知）
 xxt today                     # 今天有什么课（含进行中/已结束状态）
 xxt next                      # 下一节课 + 人话倒计时（今天课上完自动找明天/下周，14 天范围）
 xxt week [12]                 # 本周 / 第 12 周课表（按天分组）
 xxt week --grid               # 终端课表网格图（7 列时间轨，今天列高亮）
-xxt hw                        # 待交作业截止看板（默认只看本学期）
+xxt hw [--days 14]            # 待交作业截止看板（默认只看本学期）
 xxt hw --course 数字信号        # 只看一门课的作业（课程范围下推收窄，省请求）
 xxt hw-ls 数字信号处理         # 单门课的作业列表（同名多班加 --clazzid 班号）
 xxt hw-info 数字信号处理 2     # 单份作业详情（题量/满分/作答起止/得分）
 xxt hw-questions 数字信号处理 2 --json  # 只看题干、选项及图片占位
 xxt hw-questions 数字信号处理 2 --title "练习二" --images ./figures  # 核对标题并保存题图
-xxt exam                      # 考试安排（默认只看本学期，--all 看全部）
-xxt notice [--unread] [--full]   # 通知中心（--full 展开正文，--kw 关键词过滤）
-xxt progress                  # 任务点进度（默认只看本学期）
-xxt chapters 数字信号处理       # 章节任务点明细树（--todo 只看没刷完的小节）
+xxt active 数字信号处理 [--ongoing]  # 课堂活动记录（签到/随堂测验/投票/抢答）
+xxt exam [--course 课名] [--all]     # 考试安排（默认只看本学期，--all 看全部）
+xxt notice [--unread] [--full] [--type work]  # 通知中心（--kw 关键词 / --type 附件类型过滤）
+xxt progress [--all]          # 任务点进度（默认只看本学期未完成，--all 含已完成）
+xxt chapters 数字信号处理       # 章节任务点明细树（--todo 只看没刷完的小节；支持 --clazzid）
 xxt courses                   # 课程列表（★=本学期课表内，含任课老师）
-xxt whoami                    # 姓名/学校/uid
-xxt materials 数字信号处理    # 课程资料区（含下载用编号）
-xxt materials 数图 --find 实验   # 递归搜文件名
-xxt download 数图 --find 实验 --dir D:\dst   # 下载第一个匹配
-xxt pan                       # 个人云盘（文件/文件夹带 id）
+xxt whoami                    # 姓名/学校/uid/fid/学期
+xxt materials 数字信号处理    # 课程资料区（支持 --clazzid / --folder / --enc / --find）
+xxt download 数图 --find 实验 --dir D:\dst [-o 新文件名]  # 下载第一个匹配（支持 --clazzid）
+xxt pan                       # 个人云盘（自动翻页，文件/文件夹带 id）
 xxt pan <文件夹id>            # 云盘下钻一层
 xxt ics -o 课表.ics           # 全学期课表导出日历
 ```
@@ -313,7 +321,7 @@ base 页：姓名（`aria-label="账号：X"`）、学校（`#siteName` title）
 ```
 xuexitong_mcp/
 ├── client.py          # 接口层：会话 / 登录 / 重试 / 原子写盘 / 页面解析（返回结构化数据）
-├── server.py          # MCP 工具层：17 个工具
+├── server.py          # MCP 工具层：22 个工具
 ├── questions.py       # 题目预览、题图校验与读取
 ├── cli.py             # 命令行 xxt（查询 + 资料下载 + 管道自动 JSON）
 ├── weekgrid.py        # 终端课表网格渲染纯函数（自适应终端宽度 + CJK/ANSI 对齐）

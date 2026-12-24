@@ -151,13 +151,26 @@ def preview(client, course, index, title="", include_images=False, clazzid=""):
                         r"(?:task|preview|view)(?:\?[^\s#\\]*)?", url):
         raise PreviewError("没有可核实的预览入口，未进入作答页。")
 
-    # 客户端通用适配器会重试 429。预览不重试、不跟随 HTTP 跳转。
+    # 客户端通用适配器会重试 429。预览不重试，仅允许 1 次跳向 /work/view 或 /work/preview。
     headers = {"User-Agent": client.session.headers["User-Agent"]}
-    with requests.get(url, cookies=client.session.cookies, headers=headers,
-                      timeout=client.timeout, allow_redirects=False) as r:
-        if r.status_code != 200:
-            raise PreviewError(f"预览返回 HTTP {r.status_code}，已停止，未跟随跳转。")
-        items, sources = parse_questions(r.text)
+    view_re = re.compile(
+        r"https://mooc1\.chaoxing\.com/(?:mooc-ans/)?mooc2/work/"
+        r"(?:preview|view)(?:\?[^\s#\\]*)?")
+    for hop in range(2):
+        with requests.get(url, cookies=client.session.cookies, headers=headers,
+                          timeout=client.timeout, allow_redirects=False) as r:
+            if not hop and r.status_code in (301, 302, 303, 307, 308):
+                loc = r.headers.get("Location", "") if hasattr(r, "headers") else ""
+                if isinstance(loc, str) and loc:
+                    target = urljoin(url, loc)
+                    if (target != url and view_re.fullmatch(target)
+                            and not re.search("captcha|antispider", target, re.I)):
+                        url = target
+                        continue
+            if r.status_code != 200:
+                raise PreviewError(f"预览返回 HTTP {r.status_code}，已停止，未跟随跳转。")
+            items, sources = parse_questions(r.text)
+            break
     result = {"title": clean(entry["title"]), "status": clean(entry["status"]), "index": index,
               "items": items, "imageCount": len(sources)}
     if not items or any(not q["stem"] for q in items):

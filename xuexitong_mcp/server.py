@@ -32,7 +32,8 @@ except ImportError as _err_1x:
 
 try:
     from .client import (ChaoxingClient, strip_tags, week_in_schedule,
-                         ms_to_date, nearest_datetime_for, sanitize_filename)
+                         ms_to_date, nearest_datetime_for, sanitize_filename,
+                         notice_time_str, parse_notice_attachments, parse_exam_rows)
 except ImportError as _err_dep:
     raise SystemExit(
         "MCP 服务缺少运行依赖，无法启动。\n"
@@ -44,9 +45,10 @@ except ImportError as _err_dep:
 from . import __version__
 
 _INSTRUCTIONS = (
-    "学习通(超星)工具集：课表（含真实日期/导出 .ics 日历）、课程、资料（递归搜索/下载）、"
-    "作业（含截止时间/得分/题目预览/全课程截止看板）、考试、章节进度（含全课程进度总览）、"
-    "通知（含关键词搜索）、云盘、个人资料。未登录时所有工具会自动尝试用 "
+    "学习通(超星)工具集：今日课表/下一节课/全学期课表（含真实日期/导出 .ics 日历）、"
+    "今日简报、本地状态、课程、资料（递归搜索/下载）、作业（含截止时间/得分/题目预览/全课程截止看板）、"
+    "课堂活动（签到/随堂测验/投票/抢答）、考试、章节进度（含全课程进度总览）、"
+    "通知（含关键词/附件类型搜索）、云盘、个人资料。未登录时所有工具会自动尝试用 "
     "config.json 或环境变量里的凭据登录。"
 )
 _mcp_kwargs = {"instructions": _INSTRUCTIONS}
@@ -110,6 +112,162 @@ def get_profile() -> str:
 
 
 @mcp.tool()
+def get_status() -> str:
+    """查询本机 xuexitong-cli 状态（数据目录/凭据来源/cookie 年龄/本地课表缓存与教学周），零网络。"""
+    from . import cli as _cli
+    root = _cli._data_dir()
+    cfg = root / "config.json"
+    ck = root / "session_cookies.json"
+    env_cred = bool(os.environ.get("CHAOXING_PHONE") and os.environ.get("CHAOXING_PASSWORD"))
+    sc = _cli._cached_schedule()
+    lines = [
+        f"数据目录: {root}",
+        f"登录凭据: {'环境变量 + config.json' if (env_cred and cfg.exists()) else ('环境变量' if env_cred else ('config.json' if cfg.exists() else '缺失'))}",
+    ]
+    if ck.exists():
+        age_h = round((datetime.now() - datetime.fromtimestamp(ck.stat().st_mtime)).total_seconds() / 3600, 1)
+        lines.append(f"会话 cookies: 存在（{age_h} 小时前保存）")
+    else:
+        lines.append("会话 cookies: 无")
+    if sc:
+        wk = _cli._current_week(sc, datetime.now().date())
+        ts = _cli._term_start(sc)
+        lines.append(
+            f"课表缓存: {len(sc.get('lessons') or [])} 节课 | 当前第 {wk} 周 | 学期始 {ts:%Y-%m-%d}"
+            if ts else f"课表缓存: {len(sc.get('lessons') or [])} 节课 | 当前第 {wk} 周")
+    else:
+        lines.append("课表缓存: 无（调用 get_today_schedule 或 xxt refresh 会自动建立）")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def get_today_schedule() -> str:
+    """查询今天的课程安排（含上课时间、教室、老师与进行中/未开始/已结束状态）。优先复用本地课表缓存。"""
+    from . import cli as _cli
+    sc = _cli._cached_schedule()
+    if sc is None:
+        s = _client()
+        lg = s.ensure_login()
+        if not lg.ok:
+            return lg.msg
+        try:
+            sc = _cli._term_schedule(s)
+        except Exception as e:
+            return f"获取课表失败: {_fmt(e)}"
+    now = datetime.now()
+    today = now.date()
+    wk = _cli._current_week(sc, today)
+    rows = _cli._today_rows(sc)
+    wd = _WEEKDAYS[today.weekday()]
+    lines = [f"{today:%Y-%m-%d} {wd} | 第 {wk} 教学周 | 共 {len(rows)} 节课"]
+    for _, st, ed, name, loc, tea in rows:
+        state = "进行中" if st <= now <= ed else ("已结束" if ed < now else "未开始")
+        lines.append(f"- {st:%H:%M}-{ed:%H:%M} | {name} | {loc or '-'} | {tea or '-'} | {state}")
+    if not rows:
+        lines.append("（今天没有课）")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def get_next_lesson(horizon_days: int = 14) -> str:
+    """查询接下来 horizon_days 天内的下一节课（跨天跨周，含倒计时）。优先复用本地课表缓存。"""
+    if int(horizon_days) < 1:
+        return "参数错误：horizon_days 至少为 1"
+    from . import cli as _cli
+    sc = _cli._cached_schedule()
+    if sc is None:
+        s = _client()
+        lg = s.ensure_login()
+        if not lg.ok:
+            return lg.msg
+        try:
+            sc = _cli._term_schedule(s)
+        except Exception as e:
+            return f"获取课表失败: {_fmt(e)}"
+    now = datetime.now()
+    hit = _cli._next_lesson(sc, now, horizon_days=int(horizon_days))
+    if not hit:
+        return f"未来 {int(horizon_days)} 天没有课。"
+    off, st, ed, name, loc, tea = hit
+    when = "今天" if off == 0 else ("明天" if off == 1 else f"{off} 天后")
+    mins = int((st - now).total_seconds() // 60)
+    wd = _WEEKDAYS[st.weekday()]
+    return (f"下一节课: {name}\n"
+            f"时间: {st:%Y-%m-%d} {wd} {st:%H:%M}-{ed:%H:%M}（{when}，还有 {_cli._fmt_countdown(mins)}）\n"
+            f"地点/老师: {loc or '-'} / {tea or '-'}")
+
+
+@mcp.tool()
+def get_daily_brief(offline: bool = False, horizon_days: int = 7, notice_limit: int = 5) -> str:
+    """今日简报：一次汇总今日课表、下一节课倒计时、近期作业截止（horizon_days 天内）与最新通知。
+    offline=True 时只读本地课表缓存，零网络请求。"""
+    if int(horizon_days) < 1 or int(notice_limit) < 0:
+        return "参数错误：horizon_days 至少为 1，notice_limit 不能为负"
+    from . import cli as _cli
+    now = datetime.now()
+    today = now.date()
+    sc = _cli._cached_schedule()
+    s = None
+    if not offline:
+        s = _client()
+        lg = s.ensure_login()
+        if not lg.ok:
+            return lg.msg
+        if sc is None:
+            try:
+                sc = _cli._term_schedule(s)
+            except Exception:
+                sc = None
+    wk = _cli._current_week(sc, today) if sc else 0
+    today_rows = _cli._today_rows(sc) if sc else []
+    nxt = _cli._next_lesson(sc, now) if sc else None
+    lines = [f"学习通今日简报 | {today:%Y-%m-%d} {_WEEKDAYS[today.weekday()]}"
+             + (f" | 第 {wk} 周" if wk else "")
+             + ("（离线）" if offline else "")]
+    lines.append("\n[今日课表]")
+    if not sc:
+        lines.append("（无本地课表缓存）")
+    elif not today_rows:
+        lines.append("（今天没有课）")
+    else:
+        for _, st, ed, name, loc, tea in today_rows:
+            state = "进行中" if st <= now <= ed else ("已结束" if ed < now else "未开始")
+            lines.append(f"- {st:%H:%M}-{ed:%H:%M} | {name} | {loc or '-'} | {state}")
+    if nxt:
+        off, st, ed, name, loc, tea = nxt
+        when = "今天" if off == 0 else ("明天" if off == 1 else f"{off} 天后")
+        mins = int((st - now).total_seconds() // 60)
+        lines.append(f"\n[下一节课] {name} {st:%H:%M}-{ed:%H:%M}（{when}，还有 {_cli._fmt_countdown(mins)}）")
+    if not offline and s is not None:
+        only = _cli._active_names(sc) if sc else None
+        failed: list[str] = []
+        lines.append(f"\n[近期作业截止（{int(horizon_days)} 天内）]")
+        try:
+            hw_rows = s.fetch_deadline_overview(horizon_days=int(horizon_days), only_courses=only, errors=failed)
+            if not hw_rows:
+                lines.append("（没有待完成作业）")
+            for r in hw_rows[:10]:
+                dl = f"{r['deadline_dt']:%Y-%m-%d %H:%M}" if r.get("deadline_dt") else (r.get("deadline") or "截止未知")
+                lines.append(f"- {dl} | {r['course']} | {r['title']} | {r['status']}")
+            if failed:
+                lines.append(f"⚠ 以下课程作业拉取失败：{'、'.join(failed[:6])}")
+        except Exception as e:
+            lines.append(f"（作业截止获取失败: {_fmt(e)}）")
+        if int(notice_limit) > 0:
+            lines.append(f"\n[最新通知（最多 {int(notice_limit)} 条）]")
+            try:
+                ns = s.fetch_notices(limit=min(int(notice_limit), 50))
+                if not ns:
+                    lines.append("（无通知）")
+                for it in ns:
+                    mark = "[未读] " if str(it.get("isread", "1")) == "0" else ""
+                    lines.append(f"- {mark}{(it.get('title') or '').strip()} | {notice_time_str(it)}")
+            except Exception as e:
+                lines.append(f"（通知获取失败: {_fmt(e)}）")
+    return "\n".join(lines)
+
+
+@mcp.tool()
 def get_schedule(week: int = 0) -> str:
     """查询本学期课表。week 不传或传 0 返回全学期汇总（同一节课合并成
     周次区间；首次需逐周拉取，稍慢，结果缓存 10 分钟）；传周数（如 3）
@@ -131,7 +289,7 @@ def get_schedule(week: int = 0) -> str:
     cur = data["curriculum"]
     week_now = cur.get("realCurrentWeek") or cur.get("currentWeek")
     head = (f"学期 {cur.get('schoolYear')} 第 {cur.get('semester')} 学期 | "
-            f"当前第 {week_now} 周 | 学号用户 {cur.get('userName')}")
+            f"当前第 {week_now} 周")
     first_monday = None
     try:
         if cur.get("firstWeekDate"):
@@ -228,8 +386,9 @@ def list_courses() -> str:
 # ---------------------------------------------------------------- 资料
 
 @mcp.tool()
-def list_materials(course: str, folder_data_id: int = 0, folder_enc: str = "") -> str:
-    """列出某门课的资料区文件。course 为课名关键词（如 "实践设计课"）。
+def list_materials(course: str, folder_data_id: int = 0, folder_enc: str = "",
+                   clazzid: str = "") -> str:
+    """列出某门课的资料区文件。course 为课名关键词（如 "实践设计课"），同名多班可加 clazzid。
     不传 folder 参数返回第一层；返回中每个 [文件夹] 带 dataId/enc，
     再以这两个值调用本工具即可进入该文件夹。"""
     s = _client()
@@ -237,7 +396,7 @@ def list_materials(course: str, folder_data_id: int = 0, folder_enc: str = "") -
     if not lg.ok:
         return lg.msg
     try:
-        found = s.find_course(course)
+        found = s.find_course(course, clazzid)
         if not found:
             return f"未找到包含「{course}」的课程，请用 list_courses 查看课名"
         items = s.fetch_materials(found, folder_data_id, folder_enc)
@@ -258,9 +417,10 @@ def list_materials(course: str, folder_data_id: int = 0, folder_enc: str = "") -
 
 
 @mcp.tool()
-def find_materials(course: str, keyword: str, max_depth: int = 2) -> str:
+def find_materials(course: str, keyword: str, max_depth: int = 2,
+                   clazzid: str = "") -> str:
     """在课程资料区按关键词递归搜索文件/文件夹名（不分大小写），
-    最多下钻 max_depth 层。返回相对路径与下载提示，省去一层层翻文件夹。"""
+    最多下钻 max_depth 层，同名多班可加 clazzid。返回相对路径与下载提示。"""
     if int(max_depth) < 1:
         return "参数错误：max_depth 至少为 1"
     s = _client()
@@ -268,7 +428,7 @@ def find_materials(course: str, keyword: str, max_depth: int = 2) -> str:
     if not lg.ok:
         return lg.msg
     try:
-        found = s.find_course(course)
+        found = s.find_course(course, clazzid)
         if not found:
             return f"未找到包含「{course}」的课程，请用 list_courses 查看课名"
         hits = s.fetch_materials_recursive(found, keyword, int(max_depth))
@@ -287,15 +447,16 @@ def find_materials(course: str, keyword: str, max_depth: int = 2) -> str:
 
 
 @mcp.tool()
-def download_material(course: str, data_id: int, save_dir: str, filename: str = "") -> str:
-    """下载资料区文件到本地。course 为课名关键词（同 list_materials），
+def download_material(course: str, data_id: int, save_dir: str,
+                      filename: str = "", clazzid: str = "") -> str:
+    """下载资料区文件到本地。course 为课名关键词（同 list_materials），同名多班可加 clazzid，
     data_id 来自 list_materials 的返回；save_dir 为绝对路径。大文件流式写盘。"""
     s = _client()
     lg = s.ensure_login()
     if not lg.ok:
         return lg.msg
     try:
-        found = s.find_course(course)
+        found = s.find_course(course, clazzid)
         if not found:
             return f"未找到包含「{course}」的课程"
         res = s.download_material(found, data_id, save_dir, filename)
@@ -304,19 +465,18 @@ def download_material(course: str, data_id: int, save_dir: str, filename: str = 
     return f"已保存: {res['path']} ({res['size']} 字节)"
 
 
-# ---------------------------------------------------------------- 作业 / 考试 / 章节
+# ---------------------------------------------------------------- 作业 / 课堂活动 / 考试 / 章节
 
 @mcp.tool()
-def list_homework(course: str) -> str:
+def list_homework(course: str, clazzid: str = "") -> str:
     """查询某门课的作业列表（序号/作业名/提交状态/完成进度）。
-    course 为课名关键词（如 "数字电路"）。要看某份作业的截止时间和得分，
-    用返回的序号调用 get_homework_detail。"""
+    course 为课名关键词（如 "数字电路"），同名多班可加 clazzid。"""
     s = _client()
     lg = s.ensure_login()
     if not lg.ok:
         return lg.msg
     try:
-        found = s.find_course(course)
+        found = s.find_course(course, clazzid)
         if not found:
             return f"未找到包含「{course}」的课程，请用 list_courses 查看课名"
         data = s.fetch_homework(found)
@@ -332,6 +492,36 @@ def list_homework(course: str) -> str:
     else:
         lines.append("提示: 需要某份作业的截止时间/得分时，"
                      "调用 get_homework_detail(course=课名, index=序号)")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def list_course_activities(course: str, ongoing_only: bool = False,
+                           clazzid: str = "") -> str:
+    """查询某门课的课堂活动记录（签到/随堂测验/投票/抢答等）及本人参与状态。
+    course 为课名关键词，同名多班可加 clazzid；ongoing_only=True 只看进行中的活动。"""
+    s = _client()
+    lg = s.ensure_login()
+    if not lg.ok:
+        return lg.msg
+    try:
+        found = s.find_course(course, clazzid)
+        if not found:
+            return f"未找到包含「{course}」的课程，请用 list_courses 查看课名"
+        items = s.fetch_activities(found)
+    except Exception as e:
+        return f"查询课堂活动失败: {_fmt(e)}"
+    if ongoing_only:
+        items = [it for it in items if it["status_code"] == 1]
+    lines = [f"《{found['name']}》课堂活动（共 {len(items)} 项"
+             + ("，仅进行中" if ongoing_only else "") + "）:"]
+    for it in items:
+        part = "已参与" if it["participated"] else "未参与"
+        attend = f" | 参与 {it['attend_num']} 人" if it["attend_num"] else ""
+        lines.append(f"- [{it['type_name']}] {it['title']} | {it['status']} | {part}"
+                     + (f" | {it['time']}" if it["time"] else "") + attend)
+    if not items:
+        lines.append("（没有进行中的活动）" if ongoing_only else "（暂无课堂活动记录）")
     return "\n".join(lines)
 
 
@@ -360,9 +550,9 @@ def get_homework_questions(course: str, index: int, title: str = "",
 
 
 @mcp.tool()
-def get_homework_detail(course: str, index: int) -> str:
+def get_homework_detail(course: str, index: int, clazzid: str = "") -> str:
     """查询单份作业的详情：题量 / 满分 / 作答起止时间（含截止时间）/ 得分。
-    course 为课名关键词；index 为 list_homework 返回的作业序号（从 1 起）。"""
+    course 为课名关键词，同名多班可加 clazzid；index 为 list_homework 返回的作业序号（从 1 起）。"""
     if int(index) < 1:
         return "参数错误：index 从 1 开始，请先调用 list_homework 查看有效序号"
     s = _client()
@@ -370,7 +560,7 @@ def get_homework_detail(course: str, index: int) -> str:
     if not lg.ok:
         return lg.msg
     try:
-        found = s.find_course(course)
+        found = s.find_course(course, clazzid)
         if not found:
             return f"未找到包含「{course}」的课程，请用 list_courses 查看课名"
         d = s.fetch_homework_detail(found, int(index))
@@ -399,24 +589,35 @@ def get_homework_detail(course: str, index: int) -> str:
 
 
 @mcp.tool()
-def get_homework_deadlines(course: str = "", horizon_days: int = 90) -> str:
+def get_homework_deadlines(course: str = "", horizon_days: int = 90,
+                           current_term_only: bool = False) -> str:
     """待完成作业截止看板：扫全部课程（或 course 指定一门）里尚未提交的作业，
     逐份取截止时间，按「未来（近→远）→ 已过期 → 截止未知」排序。
-    已完成/已提交（待批阅）的不计入；horizon_days 只看未来 N 天内截止的。
-    需要逐份请求详情页，课程多时耗时较长。"""
+    已完成/已提交（待批阅）的不计入；horizon_days 只看未来 N 天内截止的；
+    current_term_only=True 时仅扫本学期课表内课程以减少请求。"""
     if int(horizon_days) < 1:
         return "参数错误：horizon_days 至少为 1"
     s = _client()
     lg = s.ensure_login()
     if not lg.ok:
         return lg.msg
+    only_courses = None
+    if current_term_only and not course:
+        from . import cli as _cli
+        sc = _cli._cached_schedule()
+        if sc is not None:
+            only_courses = _cli._active_names(sc)
+    failed: list[str] = []
     try:
-        rows = s.fetch_deadline_overview(course or None, int(horizon_days))
+        rows = s.fetch_deadline_overview(
+            course or None, int(horizon_days),
+            only_courses=only_courses, errors=failed)
     except Exception as e:
         return f"查询截止看板失败: {_fmt(e)}"
     today = datetime.now().date()
-    lines = [f"待完成作业 {len(rows)} 项"
-             + (f"（课程筛选：{course}）" if course else "（全部课程）") + ":"]
+    scope = (f"（课程筛选：{course}）" if course
+             else ("（本学期课程）" if only_courses is not None else "（全部课程）"))
+    lines = [f"待完成作业 {len(rows)} 项{scope}:"]
     for r in rows:
         if r["deadline_dt"] is not None:
             delta = (r["deadline_dt"].date() - today).days
@@ -429,25 +630,33 @@ def get_homework_deadlines(course: str = "", horizon_days: int = 90) -> str:
         lines.append(f"{when} | {r['course']} | {r['title']} | {r['status']}")
     if not rows:
         lines.append("（没有未完成的作业）")
+    if failed:
+        lines.append(f"⚠ 以下课程作业未拉到（可能未开放作业功能）：{'、'.join(failed[:8])}"
+                     + (f" 等 {len(failed)} 门" if len(failed) > 8 else ""))
     return "\n".join(lines)
 
 
 @mcp.tool()
-def get_progress_overview() -> str:
-    """全部课程的章节任务点完成进度一览，按未完成任务点数从多到少排序，
-    快速发现哪门课还剩任务没完成。单门课的逐章明细用 list_chapters。
-    需逐课请求章节页，课程多时耗时较长。"""
+def get_progress_overview(current_term_only: bool = False) -> str:
+    """课程章节任务点完成进度一览，按未完成任务点数从多到少排序。
+    current_term_only=True 时仅扫本学期课表内课程以减少请求。"""
     s = _client()
     lg = s.ensure_login()
     if not lg.ok:
         return lg.msg
+    only_courses = None
+    if current_term_only:
+        from . import cli as _cli
+        sc = _cli._cached_schedule()
+        if sc is not None:
+            only_courses = _cli._active_names(sc)
     try:
-        rows = s.fetch_progress_overview()
+        rows = s.fetch_progress_overview(only_courses=only_courses)
     except Exception as e:
         return f"查询进度总览失败: {_fmt(e)}"
     rows.sort(key=lambda r: (r["total"] - r["done"]) if r["done"] is not None else -1,
               reverse=True)
-    lines = [f"全课程任务点进度（{len(rows)} 门课，未完成多的在前）:"]
+    lines = [f"课程任务点进度（{len(rows)} 门课，未完成多的在前）:"]
     ok_cnt = 0
     for r in rows:
         if r["done"] is None:
@@ -464,34 +673,54 @@ def get_progress_overview() -> str:
 
 
 @mcp.tool()
-def list_exams() -> str:
-    """查询考试列表（全校全部考试安排）：名称/时间/时长/考试状态/作答状态/分数。"""
+def list_exams(course: str = "", current_term_only: bool = False) -> str:
+    """查询考试列表：名称/时间/时长/考试状态/作答状态/分数。
+    course 可按考试名关键词过滤；current_term_only=True 时只看本学期开学后的考试。"""
     s = _client()
     lg = s.ensure_login()
     if not lg.ok:
         return lg.msg
     try:
-        rows = s.fetch_exams()
+        raw_rows = s.fetch_exams()
     except Exception as e:
         return f"查询考试列表失败: {_fmt(e)}"
-    lines = [f"共 {len(rows)} 场考试（名称 | 时间 | 时长min | 考试状态 | 作答状态 | 分数 | 方式）"]
-    for tds in rows:
+    start = None
+    if current_term_only:
+        from . import cli as _cli
+        sc = _cli._cached_schedule()
+        start = _cli._term_start(sc) if sc else None
+    kw = (course or "").strip().casefold()
+    if start or kw:
+        parsed = parse_exam_rows(raw_rows)
+        if start:
+            parsed = [r for r in parsed if r["start"].date() >= start]
+        if kw:
+            parsed = [r for r in parsed if kw in r["name"].casefold()]
+        lines = [f"共 {len(parsed)} 场考试（名称 | 时间 | 时长min | 考试状态 | 作答状态 | 分数 | 方式）"]
+        for r in parsed:
+            span = f"{r['start']:%Y-%m-%d %H:%M} 至 {r['end']:%Y-%m-%d %H:%M}"
+            lines.append(f"{r['name']} | {span} | {r['durationMin']} | {r['status']} | {r['answer']} | {r['score']} | {r['mode']}")
+        if not parsed:
+            lines.append("（无匹配考试安排）")
+        return "\n".join(lines)
+    lines = [f"共 {len(raw_rows)} 场考试（名称 | 时间 | 时长min | 考试状态 | 作答状态 | 分数 | 方式）"]
+    for tds in raw_rows:
         lines.append(f"{tds[1]} | {tds[2]} | {tds[3]} | {tds[4]} | {tds[5]} | {tds[6]} | {tds[7]}")
-    if not rows:
+    if not raw_rows:
         lines.append("（无考试安排）")
     return "\n".join(lines)
 
 
 @mcp.tool()
-def list_chapters(course: str) -> str:
+def list_chapters(course: str, todo_only: bool = False, clazzid: str = "") -> str:
     """查询某门课的章节列表与任务点完成进度（学习进度统计）。
-    course 为课名关键词。返回章节树和每个小节的任务点状态。"""
+    course 为课名关键词，同名多班可加 clazzid；todo_only=True 只返回仍有待完成任务点的小节。"""
     s = _client()
     lg = s.ensure_login()
     if not lg.ok:
         return lg.msg
     try:
-        found = s.find_course(course)
+        found = s.find_course(course, clazzid)
         if not found:
             return f"未找到包含「{course}」的课程，请用 list_courses 查看课名"
         data = s.fetch_chapters(found)
@@ -502,21 +731,24 @@ def list_chapters(course: str) -> str:
         done, total = data["progress"]
         pct = f"（{done * 100 // total}%）" if total else ""
         lines.append(f"总进度: 已完成任务点 {done}/{total}{pct}")
-    if data["nodes"]:
-        lines.extend(text for _, text in data["nodes"])
+    nodes = data["nodes"]
+    if todo_only:
+        nodes = [(lvl, text) for lvl, text in nodes if lvl == 1 and "待完成" in text]
+    if nodes:
+        lines.extend(text for _, text in nodes)
     else:
-        lines.append("（本课程无章节内容）")
+        lines.append("（没有待完成的任务点）" if todo_only else "（本课程无章节内容）")
     return "\n".join(lines)
 
 
 # ---------------------------------------------------------------- 通知 / 云盘
 
 @mcp.tool()
-def list_notices(unread_only: bool = False, limit: int = 20, keyword: str = "") -> str:
+def list_notices(unread_only: bool = False, limit: int = 20, keyword: str = "",
+                 full: bool = False, attachment_type: str = "") -> str:
     """查询通知中心（收件箱）：作业/考试/教师/学校通知。
-    keyword 在客户端按标题+正文过滤（搜索范围=最近约 100 条，服务端
-    不支持关键词参数）；unread_only=True 只看未读；limit 控制返回条数
-    （每条含标题/发送人/时间/正文摘要，摘要 160 字）。"""
+    keyword 在客户端按标题+正文过滤（大小写不敏感）；unread_only=True 只看未读；
+    attachment_type 可按附件类型过滤（如 work/exam/file）；full=True 返回完整正文。"""
     if int(limit) < 1:
         return "参数错误：limit 至少为 1"
     limit = min(int(limit), 100)
@@ -525,20 +757,26 @@ def list_notices(unread_only: bool = False, limit: int = 20, keyword: str = "") 
     if not lg.ok:
         return lg.msg
     try:
-        items = s.fetch_notices(limit=limit, unread_only=unread_only, keyword=keyword)
+        items = s.fetch_notices(limit=limit, unread_only=unread_only,
+                                keyword=keyword, attachment_type=attachment_type)
     except Exception as e:
         return f"查询通知失败: {_fmt(e)}"
     lines = [f"通知中心（共取到 {len(items)} 条"
              + (", 仅未读" if unread_only else "")
-             + (f", 关键词「{keyword}」" if keyword else "") + "）:"]
+             + (f", 关键词「{keyword}」" if keyword else "")
+             + (f", 附件类型 {attachment_type}" if attachment_type else "") + "）:"]
     for it in items:
-        read_mark = "" if it.get("isread") else "[未读] "
+        read_mark = "[未读] " if str(it.get("isread", "1")) == "0" else ""
         title = (it.get("title") or "").strip()
-        content = strip_tags(it.get("content") or "")[:160]
+        raw_text = strip_tags(it.get("content") or "")
+        content = raw_text if full else raw_text[:160]
         imgs = len(it.get("imgs") or [])
-        lines.append(f"- {read_mark}{title} | {it.get('createrName')} | {it.get('completeTime')}"
+        atts = parse_notice_attachments(it.get("attachment"))
+        att_s = (" | 附件: " + "; ".join(f"[{a['kind']}] {a['title']}" if a["title"] else f"[{a['kind']}]" for a in atts)) if atts else ""
+        lines.append(f"- {read_mark}{title} | {it.get('createrName')} | {notice_time_str(it)}"
                      + (f"（附图 {imgs} 张）" if imgs else "")
-                     + (f"\n  摘要: {content}" if content else ""))
+                     + att_s
+                     + (f"\n  正文: {content}" if (full and content) else (f"\n  摘要: {content}" if content else "")))
     if not items:
         lines.append("（无通知）")
     return "\n".join(lines)

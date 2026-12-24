@@ -57,6 +57,7 @@ URL_CHAPTER = "https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/studentcourse"
 URL_NOTICELIST = "https://notice.chaoxing.com/pc/notice/getNoticeList"
 URL_PAN_INDEX = "https://pan-yz.cldisk.com/pcuserpan/index"
 URL_PAN_LIST = "https://pan-yz.cldisk.com/opt/listres"
+URL_ACTIVELIST = "https://mobilelearn.chaoxing.com/v2/apis/active/student/activelist"
 URL_ANTISPIDER = "https://mooc1.chaoxing.com/antispiderShowVerify.ac"
 
 LOGIN_MARKERS = ("passport2.chaoxing.com/login", "用户登录")
@@ -326,8 +327,9 @@ def parse_homework_detail(html: str) -> dict:
     m = re.search(r"满分[:：]\s*(\d+)", text)
     if m:
         out["full_score"] = int(m.group(1))
-    m = re.search(r"作答时间[:：]\s*(\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2})\s*至\s*"
-                  r"(\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2})", text)
+    m = re.search(
+        r"作答时间[:：]\s*((?:\d{4}-)?\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2})\s*至\s*"
+        r"((?:\d{4}-)?\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2})", text)
     if m:
         out["start_time"], out["deadline"] = m.group(1), m.group(2)
     m = (re.search(r"智能分析\s*(\d+(?:\.\d+)?)\s*分", text)
@@ -417,12 +419,20 @@ def parse_exam_rows(raw_rows, now=None) -> list[dict]:
 
 
 def nearest_datetime_for(month_day: str, today: date) -> datetime | None:
-    """作业详情的作答时间只有"MM-DD HH:MM"、没有年份。
+    """解析作业作答时间："YYYY-MM-DD HH:MM" 或无年份的 "MM-DD HH:MM"。
 
-    取与今天最接近的年份（去年/今年/明年三选一）补全，跨年作业
+    无年份时取与今天最接近的年份（去年/今年/明年三选一）补全，跨年作业
     （12 月留的作业 1 月截止）才能排对顺序。解析失败返回 None。
     """
-    m = re.match(r"(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{2})", str(month_day).strip())
+    s = str(month_day or "").strip()
+    m_full = re.match(r"(\d{4})-(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{2})", s)
+    if m_full:
+        try:
+            yr, mo, d, hh, mm = map(int, m_full.groups())
+            return datetime(yr, mo, d, hh, mm)
+        except ValueError:
+            return None
+    m = re.match(r"(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{2})", s)
     if not m:
         return None
     mo, d, hh, mm = map(int, m.groups())
@@ -435,6 +445,140 @@ def nearest_datetime_for(month_day: str, today: date) -> datetime | None:
         if best is None or abs((cand.date() - today).days) < abs((best.date() - today).days):
             best = cand
     return best
+
+
+_ACTIVITY_TYPES = {
+    2: "签到",
+    4: "抢答",
+    5: "主题讨论",
+    11: "选人",
+    14: "问卷",
+    23: "评分",
+    35: "分组任务",
+    42: "随堂测验",
+    43: "投票",
+    45: "通知",
+}
+_SIGN_SUBTYPES = {
+    "0": "普通签到",
+    "2": "二维码签到",
+    "3": "手势签到",
+    "4": "位置签到",
+    "5": "签到码签到",
+}
+_ACTIVITY_STATUS = {0: "未开始", 1: "进行中", 2: "已结束"}
+
+
+def _ms_to_str(ms) -> str:
+    """毫秒时间戳（int 或数字串）→ 北京时间 "YYYY-MM-DD HH:MM"，无效返回空串。"""
+    if ms is None or ms == "":
+        return ""
+    s = str(ms).strip()
+    if s.isdigit() and len(s) >= 13:
+        try:
+            return datetime.fromtimestamp(int(s) / 1000, tz=_TZ_CN).strftime("%Y-%m-%d %H:%M")
+        except (OverflowError, OSError, ValueError):
+            return ""
+    return ""
+
+
+def notice_time_str(it: dict) -> str:
+    """统一提取通知时间（优先 sendTime，其次 completeTime）→ "YYYY-MM-DD HH:MM"。"""
+    for key in ("sendTime", "completeTime"):
+        v = it.get(key)
+        if v in (None, ""):
+            continue
+        ms_s = _ms_to_str(v)
+        if ms_s:
+            return ms_s
+        s = str(v).strip()
+        if s:
+            return s[:16]
+    return ""
+
+
+def parse_notice_attachments(raw) -> list[dict]:
+    """解析通知 attachment 字段（JSON 串或 list/dict）为结构化附件列表。"""
+    if not raw:
+        return []
+    obj = raw
+    if isinstance(raw, str):
+        try:
+            obj = json.loads(raw)
+        except (ValueError, TypeError):
+            return []
+    items = obj if isinstance(obj, list) else ([obj] if isinstance(obj, dict) else [])
+    out: list[dict] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        att_type = item.get("attachmentType")
+        web = item.get("att_web") if isinstance(item.get("att_web"), dict) else {}
+        cloud = item.get("att_clouddisk") if isinstance(item.get("att_clouddisk"), dict) else {}
+        kind = str(web.get("examOrWork") or "").strip().lower()
+        if not kind:
+            if cloud:
+                kind = "file"
+            elif att_type == 25:
+                kind = "task"
+            else:
+                kind = f"type_{att_type}" if att_type is not None else "other"
+        title = strip_tags(web.get("title") or cloud.get("name") or item.get("title") or "")
+        entry: dict = {"kind": kind, "title": title}
+        if web.get("courseId"):
+            entry["course_id"] = str(web["courseId"])
+        if web.get("clazzId"):
+            entry["clazz_id"] = str(web["clazzId"])
+        if web.get("examOrWorkId") or item.get("examOrTextId"):
+            entry["target_id"] = str(web.get("examOrWorkId") or item.get("examOrTextId"))
+        out.append(entry)
+    return out
+
+
+def parse_activities(payload: dict) -> list[dict]:
+    """解析 mobilelearn activelist JSON 为结构化课堂活动列表（签到/测验/投票等）。"""
+    if not isinstance(payload, dict):
+        return []
+    data = payload.get("data") or {}
+    raw_list = data.get("activeList") if isinstance(data, dict) else []
+    out: list[dict] = []
+    for it in raw_list or []:
+        if not isinstance(it, dict):
+            continue
+        t_raw = it.get("activeType")
+        if t_raw is None:
+            t_raw = it.get("type")
+        try:
+            t_id = int(t_raw)
+        except (TypeError, ValueError):
+            t_id = -1
+        base_name = _ACTIVITY_TYPES.get(t_id, f"活动({t_id})")
+        if t_id == 2:
+            sub = _SIGN_SUBTYPES.get(str(it.get("otherId", "")).strip())
+            if sub:
+                base_name = sub
+        try:
+            st_code = int(it.get("status", -1))
+        except (TypeError, ValueError):
+            st_code = -1
+        st_label = _ACTIVITY_STATUS.get(st_code, "未知")
+        start_s = _ms_to_str(it.get("startTime"))
+        end_s = _ms_to_str(it.get("endTime"))
+        out.append({
+            "id": str(it.get("id") or ""),
+            "type_id": t_id,
+            "type_name": base_name,
+            "title": strip_tags(it.get("nameOne") or "") or base_name,
+            "status_code": st_code,
+            "status": st_label,
+            "participated": str(it.get("userStatus", "")) == "1",
+            "time": start_s or str(it.get("nameFour") or "").strip(),
+            "start_time": start_s,
+            "end_time": end_s,
+            "attend_num": int(it.get("attendNum") or 0),
+            "release_num": int(it.get("releaseNum") or 0),
+        })
+    return out
 
 
 _DONE_MARKS = ("已完成", "已提交", "待批阅", "已批阅", "已批改")
@@ -706,18 +850,23 @@ class ChaoxingClient:
         self._courses_cache_at = now
         return self._courses_cache
 
-    def find_course(self, keyword: str) -> dict | None:
+    def find_course(self, keyword: str, clazzid: str = "") -> dict | None:
         """按课名关键词匹配一门课（精确同名优先，否则取第一个包含者）。
 
-        注意必须先扫精确、再扫包含：若单循环无 break 一路扫到底，
-        best 会被后面的命中覆盖，多门课同名时返回最后一门而非第一门
-        （旧版单文件版就带着这个 bug，v1.1.0 修复）。
-        空串/纯空白直接返回 None——空串包含匹配永真会静默选中第一门课。
+        若指定 clazzid，则优先按班号精确定位（同名多班选班用）；若同时给了
+        keyword，仍允许空关键词仅凭 clazzid 定位，或两者同时匹配时精准命中。
+        空串/纯空白且无 clazzid 直接返回 None——避免空串包含匹配静默选第一门课。
         """
         kw = str(keyword or "").strip()
-        if not kw:
+        cid = str(clazzid or "").strip()
+        if not kw and not cid:
             return None
         courses = self.fetch_courses()
+        if cid:
+            for c in courses:
+                if str(c.get("clazzid", "")) == cid:
+                    return c
+            return None
         for c in courses:
             if kw == c["name"]:
                 return c
@@ -1177,23 +1326,29 @@ class ChaoxingClient:
         return {"progress": progress, "nodes": nodes}
 
     def fetch_notices(self, limit: int = 20, unread_only: bool = False,
-                      keyword: str = "") -> list[dict]:
+                      keyword: str = "", attachment_type: str = "") -> list[dict]:
         """通知中心列表（最多翻 5 页 ≈ 100 条，列表 content 字段就是全文，
         无需再请求详情页）。
 
-        keyword 为客户端过滤（服务端 kw 参数实测无效，传了也全量返回）；
-        unread_only=True 只留未读。带 keyword/unread 过滤时会自动多翻页，
-        直到凑满 limit 条"过滤后命中"或翻满 5 页。
+        keyword 为客户端过滤（大小写不敏感，服务端 kw 参数实测无效）；
+        unread_only=True 只留未读；attachment_type 可按附件类型过滤（如 work/exam/file）。
         """
-        kw = (keyword or "").strip()
+        kw = (keyword or "").strip().casefold()
+        att_filter = (attachment_type or "").strip().casefold()
 
         def match(it: dict) -> bool:
             # isread 是 '0'/'1' 字符串（'0'=未读）——裸真值判断会把未读
             # '0' 当真值全部滤掉，统一 str 化比较
             if unread_only and str(it.get("isread", "1")) != "0":
                 return False
-            if kw and kw not in ((it.get("title") or "") + (it.get("content") or "")):
-                return False
+            if kw:
+                hay = f"{it.get('title') or ''} {it.get('content') or ''}".casefold()
+                if kw not in hay:
+                    return False
+            if att_filter:
+                atts = parse_notice_attachments(it.get("attachment"))
+                if not any(a["kind"].casefold() == att_filter for a in atts):
+                    return False
             return True
 
         items: list[dict] = []
@@ -1216,10 +1371,26 @@ class ChaoxingClient:
                 break
         return [it for it in items if match(it)][:limit]
 
-    def fetch_pan_files(self, folder_id: str = "") -> dict:
+    def fetch_activities(self, c: dict, show_not_started: bool = False) -> list[dict]:
+        """某门课的课堂活动列表（签到/随堂测验/投票/抢答等，纯 JSON 接口）。"""
+        r = self.get(URL_ACTIVELIST, params={
+            "fid": 0,
+            "courseId": c["courseid"],
+            "classId": c["clazzid"],
+            "showNotStartedActive": 1 if show_not_started else 0,
+        })
+        try:
+            j = r.json()
+        except Exception as e:
+            raise RuntimeError(f"课堂活动接口返回非 JSON：{e}") from None
+        if j.get("result") != 1:
+            raise RuntimeError("课堂活动接口返回失败: " + str(j.get("msg") or j)[:120])
+        return parse_activities(j)
+
+    def fetch_pan_files(self, folder_id: str = "", max_pages: int = 10) -> dict:
         """个人云盘文件列表：{where, total, items: [{kind,name,size,id}]}。
 
-        encstr/rootdir 每次会话都变，需从云盘首页提取。
+        encstr/rootdir 每次会话都变，需从云盘首页提取。自动翻页至取完或达 max_pages。
         """
         index = self.get(URL_PAN_INDEX).text
         encstr = re.search(r'const encstr = "([0-9a-f]+)"', index)
@@ -1228,22 +1399,28 @@ class ChaoxingClient:
         if not (encstr and rootdir and puid):
             raise RuntimeError("云盘首页解析失败（签名字段缺失）")
         parent = folder_id or rootdir.group(1)
-        r = self.get(URL_PAN_LIST, params={
-            "puid": puid.group(1), "shareid": 0, "parentId": parent,
-            "page": 1, "size": 100, "enc": encstr.group(1),
-            "filterType": "", "orderField": "", "orderType": ""},
-            headers={"Referer": URL_PAN_INDEX})
-        j = r.json()
-        lst = j.get("list") or []
         items = []
-        for it in lst:
-            if it.get("isfile"):
-                size = it.get("filesize") or 0
-                size_h = f"{size / 1048576:.1f}MB" if size >= 1048576 else f"{size / 1024:.0f}KB"
-                items.append({"kind": "file", "name": it.get("name") or "?",
-                              "size": size_h, "id": str(it.get("id") or "")})
-            else:
-                items.append({"kind": "folder", "name": it.get("name") or "?",
-                              "size": None, "id": str(it.get("id") or "")})
+        total = 0
+        page_size = 100
+        for page in range(1, max(1, int(max_pages)) + 1):
+            r = self.get(URL_PAN_LIST, params={
+                "puid": puid.group(1), "shareid": 0, "parentId": parent,
+                "page": page, "size": page_size, "enc": encstr.group(1),
+                "filterType": "", "orderField": "", "orderType": ""},
+                headers={"Referer": URL_PAN_INDEX})
+            j = r.json()
+            lst = j.get("list") or []
+            total = j.get("totalCount", total or len(lst))
+            for it in lst:
+                if it.get("isfile"):
+                    size = it.get("filesize") or 0
+                    size_h = f"{size / 1048576:.1f}MB" if size >= 1048576 else f"{size / 1024:.0f}KB"
+                    items.append({"kind": "file", "name": it.get("name") or "?",
+                                  "size": size_h, "id": str(it.get("id") or "")})
+                else:
+                    items.append({"kind": "folder", "name": it.get("name") or "?",
+                                  "size": None, "id": str(it.get("id") or "")})
+            if len(lst) < page_size or len(items) >= total:
+                break
         return {"where": "根目录" if not folder_id else f"文件夹 {folder_id}",
-                "total": j.get("totalCount", len(lst)), "items": items}
+                "total": total or len(items), "items": items}
