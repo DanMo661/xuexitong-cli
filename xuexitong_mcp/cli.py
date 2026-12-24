@@ -3,8 +3,8 @@
 
 定位：像 bili-cli 之于 B 站——在终端里查课表 / 作业截止 / 考试 / 通知 /
 任务点 / 资料下载，不打开浏览器。协议层复用 xuexitong_mcp.client，
-凭据走同一个 config.json；本学期范围默认复用桌面助手 store.json 的
-课表缓存（没有就现场全学期拉取）。
+凭据走同一个 config.json；本学期课表默认缓存到本地 store.json
+（没有就现场全学期拉取）。
 
 用法示例：
   xxt status                    # 本机状态（缓存/凭据，零网络；--probe 真探测登录）
@@ -143,7 +143,7 @@ def _client():
 
 
 def _data_dir() -> Path:
-    """统一数据目录（优先 XXT_HOME，与 ChaoxingClient/assistant 一致，不写 site-packages）。"""
+    """统一数据目录（优先 XXT_HOME，与 ChaoxingClient 一致，不写 site-packages）。"""
     from .client import resolve_data_dir
     return resolve_data_dir()
 
@@ -156,14 +156,14 @@ def _login_or_die(cli) -> None:
                                  "").replace("（）", "")
         _stderr(f"登录失败：{msg}".rstrip("：: "))
         print("凭据：config.json（phone/password）或环境变量 "
-              "CHAOXING_PHONE / CHAOXING_PASSWORD（与 MCP/桌面助手共用）",
+              "CHAOXING_PHONE / CHAOXING_PASSWORD（与 MCP 共用）",
               file=sys.stderr)
         raise SystemExit(2)
 
 
 def _cached_schedule(max_age_h: float | None = None,
                      path: Path | None = None) -> dict | None:
-    """桌面助手的课表缓存（全学期 + 节次表 + 学期锚点），零网络。
+    """本地课表缓存（全学期 + 节次表 + 学期锚点），零网络。
 
     max_age_h 给定时要求 saved_at 距今不超龄（today 用 24h：过期回退网络，
     免得周一还拿周日的"当前周"）；不给则只要有 lessons 就算命中
@@ -191,8 +191,8 @@ def _cached_schedule(max_age_h: float | None = None,
 def _term_schedule(cli) -> dict:
     """全学期课表：优先缓存，否则现场拉（冷启动 20+ 请求，十几秒）。
 
-    冷拉结果回写 store.json 的 schedule_cache——CLI-only 用户（没装桌面
-    助手）第二次起也是零网络；RMW 只动这一个键，原子落盘，失败静默。
+    冷拉结果回写 store.json 的 schedule_cache，第二次起零网络；
+    RMW 只动这一个键，原子落盘，失败静默。
     """
     sc = _cached_schedule()
     if sc is not None:
@@ -874,7 +874,7 @@ def cmd_exam(a) -> int:
 
 def _notice_time(it) -> str:
     """sendTime 三形态归一 → "YYYY-MM-DD HH:MM"：
-    标准字符串 / 毫秒时间戳（int）/ 数字字符串（assistant 侧同款防御）。"""
+    标准字符串 / 毫秒时间戳（int）/ 数字字符串。"""
     v = it.get("sendTime")
     s = str(v or "")
     if s.isdigit() and len(s) >= 13:
