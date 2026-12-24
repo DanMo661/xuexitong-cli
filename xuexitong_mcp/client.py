@@ -507,7 +507,7 @@ class AuthResult:
 
 
 class ChaoxingClient:
-    """学习通 Web 端接口客户端（只读）。
+    """学习通 Web 端接口客户端。
 
     会话cookie 持久化到 config_dir/session_cookies.json，跨进程复用免登录。
     """

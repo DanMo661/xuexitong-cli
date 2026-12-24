@@ -2,7 +2,7 @@
 
 ## 定位
 
-学习通只读三件套：命令行 CLI（`xxt`）+ MCP 服务器（agent 侧数据接口）+ 常驻桌面小窗（用户侧产品）。
+学习通三件套：命令行 CLI（`xxt`）+ MCP 服务器（agent 侧数据接口）+ 常驻桌面小窗（用户侧产品）。
 核心承诺：**用户不再打开学习通 App/网页**，消息、作业、资料更新自动送达。
 
 ## 分层架构
@@ -10,10 +10,10 @@
 ```
 xuexitong_mcp/
   client.py      # 协议层（成熟，勿大改）：登录/课表/作业/资料/通知/进度 + 原子写盘/数据目录解析
-  cli.py         # 命令行 xxt（只读查询 + 资料下载 + 管道自动 JSON）
+  cli.py         # 命令行 xxt（查询 + 资料下载 + 管道自动 JSON）
   weekgrid.py    # 终端课表网格纯函数（自适应终端宽度 + CJK/ANSI 对齐）
   widget.py      # 课表纯函数 + 旧版 tkinter 悬浮窗兼容入口（不认 weeks 串，见 snapshot.week_lessons）
-  server.py      # MCP 服务器（16 工具），只依赖 client
+  server.py      # MCP 服务器（17 工具），只依赖 client
 assistant/
   paths.py       # 用户数据目录定位（XXT_HOME > PyInstaller exe 目录 > 源码根）
   app.py         # 主程序：QML 小窗 + 详情窗 + 托盘 + 巡检 worker + 60s 心跳
@@ -34,7 +34,6 @@ assistant/
 
 ## 硬约束
 
-- **只读**：对学习通只做查询，绝无签到/刷课/答题类写入
 - **凭据**：config.json / session_cookies.json / settings.json / store.json /
   widget_geometry.json 不进 git；SMTP 授权码等敏感凭据存本机私有凭据文件
   （如 `~/.zcode/credentials.md`）或运行期 `settings.json`，代码只读配置不硬编码

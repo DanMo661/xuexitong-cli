@@ -1,12 +1,10 @@
 # -*- coding: utf-8 -*-
-"""xuexitong-cli（短命令 xxt）—— 学习通命令行，只读。
+"""xuexitong-cli（短命令 xxt）—— 学习通命令行。
 
 定位：像 bili-cli 之于 B 站——在终端里查课表 / 作业截止 / 考试 / 通知 /
 任务点 / 资料下载，不打开浏览器。协议层复用 xuexitong_mcp.client，
 凭据走同一个 config.json；本学期范围默认复用桌面助手 store.json 的
 课表缓存（没有就现场全学期拉取）。
-
-纪律：只读查询 + 资料下载；不做签到/刷课/答题/提交（红线）。
 
 用法示例：
   xxt status                    # 本机状态（缓存/凭据，零网络；--probe 真探测登录）
@@ -1197,7 +1195,7 @@ def _cli_version() -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="xxt", description="学习通命令行（只读）",
+        prog="xxt", description="学习通命令行",
         epilog=(
             "常用流示例:\n"
             "  xxt today / xxt next                  看今天课表与下一节倒计时\n"
@@ -1269,7 +1267,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true", help="输出 JSON（脚本/agent 友好）")
     s.set_defaults(fn=cmd_hw_info)
 
-    s = sub.add_parser("hw-questions", help="只读预览题干、选项和题图")
+    s = sub.add_parser("hw-questions", help="预览题干、选项和题图")
     s.add_argument("course", help="课名关键词")
     s.add_argument("index", type=int, help="hw-ls 中的作业序号")
     s.add_argument("--clazzid", default="", help="同名课程的班号")
@@ -1310,7 +1308,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true", help="输出 JSON（脚本/agent 友好）")
     s.set_defaults(fn=cmd_materials)
 
-    s = sub.add_parser("download", help="下载资料（只读下载，不改数据）")
+    s = sub.add_parser("download", help="下载课程资料")
     s.add_argument("course", help="课名关键词")
     s.add_argument("--id", type=int, default=0, help="data_id（materials 输出里的编号）")
     s.add_argument("--find", default="", help="按文件名关键词取第一个匹配")

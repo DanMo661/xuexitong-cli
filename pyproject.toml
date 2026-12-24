@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "xuexitong-cli"
 version = "2.0.0"
-description = "学习通（超星）只读三件套：CLI(xxt) + MCP Server + 桌面悬浮窗——课表(.ics 导出)/作业截止/考试/章节任务点/通知/资料下载"
+description = "学习通（超星）三件套：CLI(xxt) + MCP Server + 桌面悬浮窗——课表(.ics 导出)/作业截止/考试/章节任务点/通知/资料下载"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

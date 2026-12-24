@@ -1,4 +1,4 @@
-"""只读作业预览，题图地址只在本模块内使用。"""
+"""作业题目预览，题图地址只在本模块内使用。"""
 
 import re
 from urllib.parse import urljoin, urlsplit
@@ -149,7 +149,7 @@ def preview(client, course, index, title="", include_images=False, clazzid=""):
     url = entry["url"]
     if not re.fullmatch(r"https://mooc1\.chaoxing\.com/(?:mooc-ans/)?mooc2/work/"
                         r"(?:task|preview|view)(?:\?[^\s#\\]*)?", url):
-        raise PreviewError("没有可核实的只读预览入口，未进入作答页。")
+        raise PreviewError("没有可核实的预览入口，未进入作答页。")
 
     # 客户端通用适配器会重试 429。预览不重试、不跟随 HTTP 跳转。
     headers = {"User-Agent": client.session.headers["User-Agent"]}
