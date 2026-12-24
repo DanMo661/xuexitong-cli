@@ -203,12 +203,15 @@ def test_cli_parser_json_registered_everywhere():
                  ["hw-ls", "x", "--json"], ["hw-info", "x", "1", "--json"],
                  ["hw-questions", "x", "1", "--json"],
                  ["active", "x", "--ongoing", "--json"],
+                 ["course-notice", "x", "--clazzid", "123", "--json"],
+                 ["wrong", "x", "--kw", "信号", "--json"],
                  ["exam", "--course", "数", "--json"],
                  ["notice", "--type", "work", "--json"],
                  ["progress", "--all", "--json"],
                  ["chapters", "x", "--clazzid", "123", "--json"],
                  ["materials", "x", "--clazzid", "123", "--folder", "9", "--json"],
-                 ["pan", "--json"]]:
+                 ["pan", "--json"],
+                 ["pan-dl", "42", "--folder", "9", "-o", "a.pdf", "--json"]]:
         a = p.parse_args(argv)
         assert a.json is True, argv
     a = p.parse_args(["download", "x", "--clazzid", "123", "--find", "a", "-o", "b.pdf"])
@@ -341,6 +344,75 @@ def test_mcp_new_tools_and_unread_fix():
         assert "体育课" in dl_txt
         st_txt = server.get_status()
         assert "数据目录" in st_txt
+
+
+def test_parse_student_id_course_notices_wrong_and_safe_int():
+    from xuexitong_mcp.client import (
+        parse_activities, parse_course_notices, parse_student_id,
+        parse_wrong_questions)
+
+    html_id = '<p class="xuehao">学号/工号:2024001234</p><p class="xuehao">学号/工号:138****0000</p>'
+    assert parse_student_id(html_id) == "2024001234"
+    assert parse_student_id('<p class="xuehao">学号/工号:138****0000</p>') == "138****0000"
+
+    cn_html = (
+        '<ul class="course-details">'
+        '<li><div class="label">课程公告：</div><div class="right-box">下周三交实验报告</div></li>'
+        '<li><div class="label">教师介绍：</div><div class="right-box">张老师</div></li>'
+        '</ul>'
+    )
+    cn = parse_course_notices(cn_html)
+    assert cn == [
+        {"label": "课程公告", "content": "下周三交实验报告"},
+        {"label": "教师介绍", "content": "张老师"},
+    ]
+
+    assert parse_wrong_questions('<div class="empty-date">暂无错题</div>') == []
+    wq_html = (
+        '<div class="questionLi"><span class="colorShallow">(单选题)</span>'
+        '<span class="qtContent">傅里叶变换性质是？</span>'
+        '<div class="option-content">A. 线性</div>'
+        '<div class="mark_answer">正确答案：A</div></div>'
+    )
+    wq = parse_wrong_questions(wq_html)
+    assert len(wq) == 1 and wq[0]["type"] == "单选题" and "傅里叶" in wq[0]["stem"]
+    assert wq[0]["options"] == ["A. 线性"] and "A" in wq[0]["answer"]
+
+    # attendNum 为 "--" 等非数字不抛 ValueError
+    acts = parse_activities({"result": 1, "data": {"activeList": [
+        {"id": 1, "activeType": 2, "nameOne": "签到", "status": 2,
+         "userStatus": 1, "attendNum": "--", "releaseNum": None},
+    ]}})
+    assert acts[0]["attend_num"] == 0 and acts[0]["release_num"] == 0
+
+
+def test_mcp_current_term_only_guard_and_new_unlocked_tools():
+    """验证缺缓存时 current_term_only=True 不静默扫全历史，且 3 个新解锁工具工作正常。"""
+    from unittest.mock import Mock, patch
+    from xuexitong_mcp import cli as xxt, server
+
+    fake = Mock()
+    fake.ensure_login.return_value = Mock(ok=True, msg="ok")
+    fake.find_course.return_value = {"name": "数字信号", "courseid": "1", "clazzid": "9", "cpi": "2"}
+    fake.fetch_course_notices.return_value = [{"label": "课程公告", "content": "明早实验课"}]
+    fake.fetch_wrong_questions.return_value = [
+        {"index": 1, "type": "单选", "stem": "采样定理", "options": ["A. 2f"], "answer": "A"},
+    ]
+    fake.download_pan_file.return_value = {"path": "/tmp/a.pdf", "size": 1024, "name": "a.pdf"}
+
+    with patch.object(server, "_client", return_value=fake), \
+         patch.object(xxt, "_cached_schedule", return_value=None):
+        msg = server.get_homework_deadlines(current_term_only=True)
+        assert "本地尚无课表缓存" in msg
+        fake.fetch_deadline_overview.assert_not_called()
+
+        msg2 = server.get_progress_overview(current_term_only=True)
+        assert "本地尚无课表缓存" in msg2
+        fake.fetch_progress_overview.assert_not_called()
+
+        assert "明早实验课" in server.list_course_notices("数字信号")
+        assert "采样定理" in server.list_wrong_questions("数字信号")
+        assert "/tmp/a.pdf" in server.download_pan_file("100", "/tmp")
 
 
 if __name__ == "__main__":

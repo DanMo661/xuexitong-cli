@@ -132,12 +132,15 @@ def read_picture(url, remaining):
 
 def preview(client, course, index, title="", include_images=False, clazzid=""):
     """仅允许读取作业列表中的详情入口，禁止进入作答和重做页面。"""
-    course = course.strip()
-    if not course or index < 1:
-        raise PreviewError("请提供课程名和从 1 开始的作业序号。")
-    matches = [c for c in client.fetch_courses() if course in c["name"]
+    course = (course or "").strip()
+    clazzid = str(clazzid or "").strip()
+    if (not course and not clazzid) or index < 1:
+        raise PreviewError("请提供课程名（或 clazzid）和从 1 开始的作业序号。")
+    matches = [c for c in client.fetch_courses()
+               if (not course or course in c["name"])
                and (not clazzid or str(c["clazzid"]) == clazzid)]
-    matches = [c for c in matches if c["name"] == course] or matches
+    if course:
+        matches = [c for c in matches if c["name"] == course] or matches
     if len(matches) != 1:
         raise PreviewError("无法唯一定位课程，请核对课名或指定 clazzid。")
     entries = client.fetch_homework(matches[0], refresh=True)["items"]
@@ -173,8 +176,10 @@ def preview(client, course, index, title="", include_images=False, clazzid=""):
             break
     result = {"title": clean(entry["title"]), "status": clean(entry["status"]), "index": index,
               "items": items, "imageCount": len(sources)}
-    if not items or any(not q["stem"] for q in items):
+    if not items:
         result["warning"] = "预览未提供完整题干，未进入作答页。"
+    elif any(not q["stem"] for q in items):
+        result["warning"] = "该作业题干为空（可能为仅标题或附件作答型作业），未进入作答页。"
     images = []
     if include_images:
         remaining = 6 * _MIB

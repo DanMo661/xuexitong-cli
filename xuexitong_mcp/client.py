@@ -45,10 +45,14 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 AES_KEY = AES_IV = b"u2oh6Vu^HWe4_AES"
 
 URL_LOGIN = "https://passport2.chaoxing.com/fanyalogin"
+URL_ACCOUNT_MANAGE = "https://passport2.chaoxing.com/mooc/accountManage"
 URL_BASE = "https://i.chaoxing.com/base"
 URL_SCHEDULE = "https://kb.chaoxing.com/pc/curriculum/getMyLessons"
 URL_COURSELIST = "https://mooc2-ans.chaoxing.com/mooc2-ans/visit/courselistdata"
 URL_STUMIDDLE = "https://mooc1.chaoxing.com/visit/stucoursemiddle"
+URL_COURSE_NOTICES = "https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/coursenotices"
+URL_WRONG_PAGE = "https://mooc2-ans.chaoxing.com/mooc2-ans/wrongque/page"
+URL_WRONG_DATA = "https://mooc2-ans.chaoxing.com/mooc2-ans/wrongque/data"
 URL_DATALIST = "https://mooc2-ans.chaoxing.com/mooc2-ans/coursedata/stu-datalist"
 URL_DOWNLOAD = "https://mooc1.chaoxing.com/coursedata/downloadData"
 URL_WORKLIST = "https://mooc1.chaoxing.com/mooc2/work/list"
@@ -57,6 +61,7 @@ URL_CHAPTER = "https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/studentcourse"
 URL_NOTICELIST = "https://notice.chaoxing.com/pc/notice/getNoticeList"
 URL_PAN_INDEX = "https://pan-yz.cldisk.com/pcuserpan/index"
 URL_PAN_LIST = "https://pan-yz.cldisk.com/opt/listres"
+URL_PAN_DOWNLOAD = "https://pan-yz.cldisk.com/download/downloadFileV2"
 URL_ACTIVELIST = "https://mobilelearn.chaoxing.com/v2/apis/active/student/activelist"
 URL_ANTISPIDER = "https://mooc1.chaoxing.com/antispiderShowVerify.ac"
 
@@ -535,6 +540,75 @@ def parse_notice_attachments(raw) -> list[dict]:
     return out
 
 
+def _safe_int(value, default: int = 0) -> int:
+    """安全转整型，兼容 None / 空串 / '--' 等非数字值。"""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def parse_student_id(html: str) -> str:
+    """从 passport2 accountManage 页面提取学号/工号（优先未脱敏项）。"""
+    if not html:
+        return ""
+    candidates: list[str] = []
+    for raw in re.findall(r'<p[^>]*class="[^"]*\bxuehao\b[^"]*"[^>]*>([\s\S]*?)</p>', html):
+        txt = strip_tags(raw)
+        m = re.search(r"学号(?:/工号)?[:：]\s*([A-Za-z0-9*_-]+)", txt)
+        if m:
+            candidates.append(m.group(1).strip())
+    for val in candidates:
+        if "*" not in val:
+            return val
+    return candidates[0] if candidates else ""
+
+
+def parse_course_notices(html: str) -> list[dict]:
+    """解析 coursenotices 弹窗 HTML 为 [{label, content}] 列表。"""
+    if not html:
+        return []
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(html, "html.parser")
+    out: list[dict] = []
+    for li in soup.select("ul.course-details > li, .course-details li"):
+        lbl_el = li.select_one(".label")
+        box_el = li.select_one(".right-box")
+        label = strip_tags(str(lbl_el)).rstrip("：:") if lbl_el else ""
+        content = strip_tags(str(box_el)) if box_el else strip_tags(str(li))
+        if content:
+            out.append({"label": label or "课程公告", "content": content})
+    return out
+
+
+def parse_wrong_questions(html: str) -> list[dict]:
+    """解析 mooc2-ans/wrongque/data 返回的错题 HTML 片段为结构化列表。"""
+    if not html:
+        return []
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(html, "html.parser")
+    if soup.select_one(".empty-date") and not soup.select(".questionLi, .question-item, .wrong-item"):
+        return []
+    for bad in soup.select("script, style, template, noscript"):
+        bad.decompose()
+    blocks = soup.select(".questionLi, .question-item, .wrong-item, .mark_item")
+    out: list[dict] = []
+    for idx, blk in enumerate(blocks, 1):
+        type_el = blk.select_one(".colorShallow, .questionType, .type")
+        qtype = strip_tags(str(type_el)).strip("()（） ") if type_el else ""
+        stem_el = blk.select_one(".qtContent, .mark_name, .question-title, .Zy_TItle, .stem")
+        stem = strip_tags(str(stem_el)) if stem_el else strip_tags(str(blk))
+        if qtype and stem.startswith(qtype):
+            stem = stem[len(qtype):].strip()
+        options = [strip_tags(str(opt)) for opt in blk.select(".num_option, .option-content, .optionContent") if strip_tags(str(opt))]
+        ans_el = blk.select_one(".mark_answer, .answer, .correctAnswer")
+        answer = strip_tags(str(ans_el))[:200] if ans_el else ""
+        if stem:
+            out.append({"index": idx, "type": qtype, "stem": stem,
+                        "options": options, "answer": answer})
+    return out
+
+
 def parse_activities(payload: dict) -> list[dict]:
     """解析 mobilelearn activelist JSON 为结构化课堂活动列表（签到/测验/投票等）。"""
     if not isinstance(payload, dict):
@@ -548,19 +622,13 @@ def parse_activities(payload: dict) -> list[dict]:
         t_raw = it.get("activeType")
         if t_raw is None:
             t_raw = it.get("type")
-        try:
-            t_id = int(t_raw)
-        except (TypeError, ValueError):
-            t_id = -1
+        t_id = _safe_int(t_raw, -1)
         base_name = _ACTIVITY_TYPES.get(t_id, f"活动({t_id})")
         if t_id == 2:
             sub = _SIGN_SUBTYPES.get(str(it.get("otherId", "")).strip())
             if sub:
                 base_name = sub
-        try:
-            st_code = int(it.get("status", -1))
-        except (TypeError, ValueError):
-            st_code = -1
+        st_code = _safe_int(it.get("status", -1), -1)
         st_label = _ACTIVITY_STATUS.get(st_code, "未知")
         start_s = _ms_to_str(it.get("startTime"))
         end_s = _ms_to_str(it.get("endTime"))
@@ -575,8 +643,8 @@ def parse_activities(payload: dict) -> list[dict]:
             "time": start_s or str(it.get("nameFour") or "").strip(),
             "start_time": start_s,
             "end_time": end_s,
-            "attend_num": int(it.get("attendNum") or 0),
-            "release_num": int(it.get("releaseNum") or 0),
+            "attend_num": _safe_int(it.get("attendNum"), 0),
+            "release_num": _safe_int(it.get("releaseNum"), 0),
         })
     return out
 
@@ -865,6 +933,8 @@ class ChaoxingClient:
         if cid:
             for c in courses:
                 if str(c.get("clazzid", "")) == cid:
+                    if kw and kw not in c["name"]:
+                        return None
                     return c
             return None
         for c in courses:
@@ -882,8 +952,8 @@ class ChaoxingClient:
             "ismooc2": 1, "v": 2}).text
 
     def fetch_profile(self) -> dict:
-        """个人资料：姓名/学校/uid/fid/学期信息。"""
-        base = self.get(URL_BASE).text
+        """个人资料：姓名/学号/学校/uid/fid/学期信息。"""
+        base = getattr(self, "_base_html", None) or self.get(URL_BASE).text
         name = (re.search(r'aria-label="账号：([^"<]{1,20})"', base)
                 or re.search(r"账号：([^<\s]{1,20})", base))
         school = re.search(r'id="siteName"[^>]*title="([^"]+)"', base)
@@ -892,13 +962,20 @@ class ChaoxingClient:
                or re.search(r"var fid = '(\d+)'", base))
         profile = {
             "name": name.group(1) if name else "?",
+            "studentId": "",
             "school": school.group(1) if school else "?",
             "uid": uid.group(1) if uid else "?",
             "fid": fid.group(1) if fid else "?",
         }
         try:
+            sid = parse_student_id(self.get(URL_ACCOUNT_MANAGE).text)
+            if sid:
+                profile["studentId"] = sid
+        except Exception:
+            pass
+        try:
             cur = self.post(URL_SCHEDULE, data={}).json().get("data", {}).get("curriculum") or {}
-            if cur.get("userName"):
+            if cur.get("schoolYear"):
                 profile["schoolYear"] = cur.get("schoolYear")
                 profile["semester"] = cur.get("semester")
         except Exception:
@@ -1351,9 +1428,10 @@ class ChaoxingClient:
                     return False
             return True
 
-        items: list[dict] = []
+        matched: list[dict] = []
         last_id = ""
         for _ in range(5):
+            prev_last = last_id
             r = self.post(URL_NOTICELIST, data={
                 "type": 0, "notice_type": 0, "lastValue": last_id, "sort": 0,
                 "folderUUID": "", "kw": "", "startTime": "", "endTime": "",
@@ -1364,12 +1442,46 @@ class ChaoxingClient:
                 raise RuntimeError("通知接口返回失败: " + str(j.get("msg") or j)[:120])
             data = j.get("notices") or {}
             page_items = data.get("list") or []
-            items.extend(page_items)
+            matched.extend(it for it in page_items if match(it))
             last_id = data.get("lastGetId") or ""
-            hits = sum(1 for it in items if match(it))
-            if not page_items or data.get("lastPage") or hits >= limit:
+            if (not page_items or data.get("lastPage") or len(matched) >= limit
+                    or not last_id or last_id == prev_last):
                 break
-        return [it for it in items if match(it)][:limit]
+        return matched[:limit]
+
+    def fetch_course_notices(self, c: dict) -> list[dict]:
+        """某门课的课程公告/课程详情弹窗（mooc2-ans/mycourse/coursenotices）。"""
+        r = self.get(URL_COURSE_NOTICES, params={
+            "courseId": c["courseid"],
+            "clazzId": c["clazzid"],
+            "cpi": c["cpi"],
+        })
+        return parse_course_notices(r.text)
+
+    def fetch_wrong_questions(self, c: dict, keyword: str = "",
+                              qtype: str = "") -> list[dict]:
+        """某门课的错题集（mooc2-ans/wrongque/page -> wrongque/data）。"""
+        page = self.fetch_course_page(c)
+        enc = hidden_value(page, "enc")
+        openc = hidden_value(page, "openc")
+        page_params = {
+            "courseid": c["courseid"], "clazzid": c["clazzid"], "cpi": c["cpi"],
+            "enc": enc, "openc": openc, "ut": "s", "t": int(time.time() * 1000),
+        }
+        wrong_page = self.get(URL_WRONG_PAGE, params=page_params)
+        if "没有此页面访问权限" in wrong_page.text:
+            raise RuntimeError("错题集页面签名校验失败，请稍后重试")
+        stu_id = hidden_value(wrong_page.text, "stuId")
+        r = self.post(URL_WRONG_DATA, data={
+            "clazzid": c["clazzid"],
+            "courseid": c["courseid"],
+            "cpi": c["cpi"],
+            "keyWord": (keyword or "").strip(),
+            "topicArr": "",
+            "type": (qtype or "").strip(),
+            "stuId": stu_id,
+        }, headers={"Referer": wrong_page.url})
+        return parse_wrong_questions(r.text)
 
     def fetch_activities(self, c: dict, show_not_started: bool = False) -> list[dict]:
         """某门课的课堂活动列表（签到/随堂测验/投票/抢答等，纯 JSON 接口）。"""
@@ -1388,7 +1500,7 @@ class ChaoxingClient:
         return parse_activities(j)
 
     def fetch_pan_files(self, folder_id: str = "", max_pages: int = 10) -> dict:
-        """个人云盘文件列表：{where, total, items: [{kind,name,size,id}]}。
+        """个人云盘文件列表：{where, total, folder_id, puid, items: [{kind,name,size,filesize,id,puid,encrypted_id}]}。
 
         encstr/rootdir 每次会话都变，需从云盘首页提取。自动翻页至取完或达 max_pages。
         """
@@ -1413,14 +1525,101 @@ class ChaoxingClient:
             total = j.get("totalCount", total or len(lst))
             for it in lst:
                 if it.get("isfile"):
-                    size = it.get("filesize") or 0
+                    size = _safe_int(it.get("filesize"), 0)
                     size_h = f"{size / 1048576:.1f}MB" if size >= 1048576 else f"{size / 1024:.0f}KB"
-                    items.append({"kind": "file", "name": it.get("name") or "?",
-                                  "size": size_h, "id": str(it.get("id") or "")})
+                    items.append({
+                        "kind": "file",
+                        "name": it.get("name") or "?",
+                        "size": size_h,
+                        "filesize": size,
+                        "id": str(it.get("id") or ""),
+                        "puid": str(it.get("puid") or puid.group(1)),
+                        "encrypted_id": str(it.get("encryptedId") or ""),
+                    })
                 else:
-                    items.append({"kind": "folder", "name": it.get("name") or "?",
-                                  "size": None, "id": str(it.get("id") or "")})
+                    items.append({
+                        "kind": "folder",
+                        "name": it.get("name") or "?",
+                        "size": None,
+                        "filesize": 0,
+                        "id": str(it.get("id") or ""),
+                    })
             if len(lst) < page_size or len(items) >= total:
                 break
         return {"where": "根目录" if not folder_id else f"文件夹 {folder_id}",
-                "total": total or len(items), "items": items}
+                "folder_id": parent,
+                "puid": puid.group(1),
+                "total": total or len(items),
+                "items": items}
+
+    def download_pan_file(self, file_id: str, save_dir: str,
+                          folder_id: str = "", filename: str = "") -> dict:
+        """下载个人云盘单个文件（<500MB，流式写盘 + 防覆盖）。"""
+        fid = str(file_id or "").strip()
+        if not fid:
+            raise RuntimeError("请提供云盘文件 id")
+        listing = self.fetch_pan_files(folder_id)
+        hit = next((it for it in listing["items"] if str(it.get("id")) == fid), None)
+        if not hit:
+            raise RuntimeError(f"在{listing['where']}中未找到云盘条目 {fid}")
+        if hit["kind"] != "file":
+            raise RuntimeError("云盘文件夹不支持 Web 直下，请下钻后下载单个文件")
+        if hit.get("filesize", 0) >= 500 * 1024 * 1024:
+            raise RuntimeError("超过 500MB 的云盘文件官方限制仅支持客户端下载")
+
+        params = {
+            "fleid": hit["id"],
+            "puid": hit.get("puid") or listing["puid"],
+            "currentFolderId": listing["folder_id"],
+            "p_auth_token": "",
+            "encryptedId": hit.get("encrypted_id") or "",
+            "auditRecordIdEnc": "",
+        }
+        r = self.session.get(
+            URL_PAN_DOWNLOAD, params=params,
+            headers={"Referer": URL_PAN_INDEX},
+            allow_redirects=False, stream=True, timeout=DOWNLOAD_TIMEOUT)
+        if r.status_code in (301, 302, 303, 307):
+            loc = r.headers.get("Location", "")
+            r.close()
+            if is_antispider_location(loc):
+                raise RuntimeError(
+                    "触发学习通 9010 反爬拦截（人机验证），请先在浏览器完成验证或稍后重试")
+            if not loc:
+                raise RuntimeError("云盘下载跳转地址为空")
+            r = self.session.get(
+                loc, headers={"Referer": URL_PAN_INDEX},
+                stream=True, timeout=DOWNLOAD_TIMEOUT)
+        try:
+            if r.status_code != 200:
+                snippet = self._read_snippet(r)
+                if "antispider" in snippet.lower() or "验证码" in snippet:
+                    raise RuntimeError("触发学习通 9010 反爬拦截（人机验证）")
+                raise RuntimeError(f"云盘下载失败 HTTP {r.status_code}")
+            ct = (r.headers.get("Content-Type") or "").lower()
+            if "text/html" in ct:
+                snippet = self._read_snippet(r)
+                if "antispider" in snippet.lower() or "验证码" in snippet:
+                    raise RuntimeError("触发学习通 9010 反爬拦截（人机验证）")
+                raise RuntimeError("云盘下载返回了网页而非文件（可能需客户端或已失效）")
+            raw_name = filename or parse_cd_filename(r.headers.get("Content-Disposition", "")) or hit["name"]
+            os.makedirs(save_dir, exist_ok=True)
+            size = 0
+            written_path = ""
+            try:
+                with _open_download(save_dir, raw_name) as f:
+                    written_path = f.name
+                    for chunk in r.iter_content(chunk_size=65536):
+                        if chunk:
+                            f.write(chunk)
+                            size += len(chunk)
+            except Exception:
+                if written_path:
+                    try:
+                        os.remove(written_path)
+                    except OSError:
+                        pass
+                raise
+            return {"path": written_path, "size": size, "name": os.path.basename(written_path)}
+        finally:
+            r.close()

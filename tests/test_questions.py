@@ -193,6 +193,10 @@ class QuestionsTest(unittest.TestCase):
             questions.preview(self.client, "测试课", 1)
         self.get.assert_called_once()
 
+    def test_clazzid_only_lookup(self):
+        result, _ = questions.preview(self.client, "", 1, clazzid="1")
+        self.assertEqual(len(result["items"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

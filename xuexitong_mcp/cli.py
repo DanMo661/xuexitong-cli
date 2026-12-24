@@ -19,10 +19,13 @@
   xxt hw-ls 数字信号 / hw-info 数字信号 1  # 单门课作业列表 / 单份作业详情
   xxt hw-questions 数字信号 1 --images ./figures  # 查看题干并保存题图
   xxt active 数字信号             # 课堂活动（签到/随堂测验/投票/抢答记录；--ongoing 只看进行中）
+  xxt course-notice 数字信号      # 课程公告 / 课程介绍弹窗
+  xxt wrong 数字信号              # 课程错题集（--kw 关键词过滤）
   xxt exam / notice / progress  # 考试 / 通知（--kw 关键词 / --type 附件类型）/ 任务点
   xxt chapters 数字信号处理       # 章节任务点明细（哪章还没刷完）
   xxt materials 数字信号处理 --find 实验
   xxt download 数字信号处理 --find 实验 --dir D:\\dst
+  xxt pan / pan-dl <文件id>      # 个人云盘列表 / 单文件下载（<500MB）
   xxt ics -o 课表.ics
 
 行为约定：管道/重定向时查询命令自动切 --json（XXT_TABLE=1 强制表格）；
@@ -169,9 +172,8 @@ def _cached_schedule(max_age_h: float | None = None,
                      path: Path | None = None) -> dict | None:
     """本地课表缓存（全学期 + 节次表 + 学期锚点），零网络。
 
-    max_age_h 给定时要求 saved_at 距今不超龄（today 用 24h：过期回退网络，
-    免得周一还拿周日的"当前周"）；不给则只要有 lessons 就算命中
-    （week/ics 查任意周，旧一点的缓存也优于 20+ 请求的全量拉取）。
+    max_age_h 给定时要求 saved_at 距今不超龄；默认不设时效上限
+    （全学期缓存自带 firstWeekDate，教学周由日期动态推导）。
     path 供单测注入临时 store.json。
     """
     store = path or (_data_dir() / "store.json")
@@ -261,12 +263,26 @@ def _print_json(items) -> None:
 def cmd_login(a) -> int:
     """显式登录并持久化会话 cookie。"""
     cli = _client()
-    r = cli.login(a.phone or None, a.password or None)
+    try:
+        r = cli.login(a.phone or None, a.password or None)
+    except Exception as e:
+        if a.json:
+            _print_json({"ok": False, "msg": str(e)})
+            return 2
+        _stderr(f"登录失败：{e}")
+        return 2
+    name = ""
+    if r.ok:
+        try:
+            name = cli.fetch_profile().get("name") or ""
+        except Exception:
+            pass
     if a.json:
-        _print_json({"ok": bool(r.ok), "msg": r.msg})
+        _print_json({"ok": bool(r.ok), "msg": r.msg, "name": name or None})
         return 0 if r.ok else 2
     if r.ok:
-        print(_c(f"登录成功：{r.msg}", "green"))
+        who = f"（{name}）" if name else ""
+        print(_c(f"登录成功{who}：{r.msg}", "green"))
         return 0
     _stderr(f"登录失败：{r.msg}")
     return 2
@@ -280,6 +296,13 @@ def cmd_refresh(a) -> int:
     cli._sched_full_cache = None
     cli._sched_full_cache_at = 0.0
     sc = cli.fetch_schedule_full()
+    if not (sc.get("lessons") or []):
+        msg = "服务端返回空课表，为保护已有本地缓存未覆写 store.json"
+        if a.json:
+            _print_json({"ok": False, "msg": msg, "lessons": 0})
+            return 1
+        _stderr(msg)
+        return 1
     store = _data_dir() / "store.json"
     d = {}
     if store.exists():
@@ -293,6 +316,7 @@ def cmd_refresh(a) -> int:
     week = _current_week(sc, dt.date.today())
     ts = _term_start(sc)
     info = {
+        "ok": True,
         "saved_at": sc["saved_at"],
         "lessons": len(sc.get("lessons") or []),
         "week": week,
@@ -312,12 +336,14 @@ def cmd_whoami(a) -> int:
     _login_or_die(cli)
     p = cli.fetch_profile()
     if a.json:
-        _print_json({"name": p.get("name"), "school": p.get("school"),
-                     "uid": p.get("uid"), "fid": p.get("fid"),
-                     "schoolYear": p.get("schoolYear"),
+        _print_json({"name": p.get("name"), "studentId": p.get("studentId") or "",
+                     "school": p.get("school"), "uid": p.get("uid"),
+                     "fid": p.get("fid"), "schoolYear": p.get("schoolYear"),
                      "semester": p.get("semester")})
         return 0
     print(_row(["姓名", p.get("name", "?")], [8, 40]))
+    if p.get("studentId"):
+        print(_row(["学号", p.get("studentId")], [8, 40]))
     print(_row(["学校", p.get("school", "?")], [8, 40]))
     print(_row(["uid", p.get("uid", "?")], [8, 40]))
     if p.get("fid"):
@@ -829,6 +855,11 @@ def _hw_info_lines(d: dict) -> list[str]:
 
 def cmd_hw_questions(a) -> int:
     """预览可见题目，仅在指定目录时下载题图。"""
+    if a.index < 1:
+        _stderr("序号从 1 开始")
+        return 1
+    if not _require_course(a.course, a.clazzid):
+        return 1
     from .client import _open_download
     from .questions import PreviewError, preview
 
@@ -977,7 +1008,9 @@ def cmd_notice(a) -> int:
             for it in items])
         return 0
     if not items:
-        what = f"含「{a.kw}」的" if a.kw else ""
+        what = "未读" if a.unread else ""
+        if a.kw:
+            what += f"含「{a.kw}」的"
         if att_type:
             what += f"类型 {att_type} "
         print(_c(f"没有{what}通知", "green"))
@@ -1040,6 +1073,9 @@ def cmd_progress(a) -> int:
         if failed and not any(r.get("done") is not None for r in best.values()):
             print(_c("未能获取任何课程的任务点进度（请检查网络或上方失败列表）", "yellow"))
             return 1
+        if failed:
+            print(_c("其余课程任务点已完成（部分课程拉取失败，见上方告警）", "yellow"))
+            return 0
         print(_c("任务点全部完成 ✓", "green"))
         return 0
     for name, r in todo:
@@ -1280,6 +1316,76 @@ def cmd_active(a) -> int:
     return 0
 
 
+def cmd_course_notice(a) -> int:
+    """课程公告/课程详情弹窗内容。"""
+    if not _require_course(a.course, a.clazzid):
+        return 1
+    cli = _client()
+    _login_or_die(cli)
+    c = _find_course(cli, a.course, a.clazzid)
+    if not c:
+        hint = f"（--clazzid {a.clazzid} 也不匹配）" if a.clazzid else ""
+        _stderr(f"未找到包含「{a.course}」的课程{hint}")
+        return 1
+    items = cli.fetch_course_notices(c)
+    if a.json:
+        _print_json({"course": c["name"], "clazzid": c["clazzid"], "items": items})
+        return 0
+    print(_c(c["name"], "bold"), _c(f"课程公告/信息（{len(items)} 项）", "cyan"))
+    if not items:
+        print(_c("（暂无课程公告）", "dim"))
+        return 0
+    for it in items:
+        print(_c(f"■ {it['label']}", "yellow"))
+        print(f"  {it['content']}")
+    return 0
+
+
+def cmd_wrong(a) -> int:
+    """课程错题集查询。"""
+    if not _require_course(a.course, a.clazzid):
+        return 1
+    cli = _client()
+    _login_or_die(cli)
+    c = _find_course(cli, a.course, a.clazzid)
+    if not c:
+        hint = f"（--clazzid {a.clazzid} 也不匹配）" if a.clazzid else ""
+        _stderr(f"未找到包含「{a.course}」的课程{hint}")
+        return 1
+    items = cli.fetch_wrong_questions(c, keyword=a.kw or "", qtype=a.type or "")
+    if a.json:
+        _print_json({"course": c["name"], "clazzid": c["clazzid"], "items": items})
+        return 0
+    print(_c(c["name"], "bold"), _c(f"错题集（{len(items)} 题）", "cyan"))
+    if not items:
+        print(_c("（暂无错题）", "green"))
+        return 0
+    for q in items:
+        tag = f"[{q['type']}] " if q.get("type") else ""
+        print(f"{q['index']}. {tag}{q['stem']}")
+        for opt in q.get("options") or []:
+            print(f"   {opt}")
+        if q.get("answer"):
+            print(_c(f"   参考：{q['answer']}", "dim"))
+    return 0
+
+
+def cmd_pan_dl(a) -> int:
+    """下载个人云盘单个文件（<500MB）。"""
+    if not (a.file_id or "").strip():
+        _stderr("请提供云盘文件 id（先运行 xxt pan 查看）")
+        return 1
+    cli = _client()
+    _login_or_die(cli)
+    save = str(Path(a.dir).resolve())
+    out = cli.download_pan_file(a.file_id, save, folder_id=a.folder or "", filename=a.name or "")
+    if a.json:
+        _print_json(out)
+        return 0
+    print(_c(f"已下载：{out['path']}（{out['size'] // 1024} KB）", "green"))
+    return 0
+
+
 def cmd_digest(a) -> int:
     """每日简报：今日课表 + 下一节课 + 近期截止作业 + 最新通知（--offline 零网络）。"""
     if a.days < 1 or a.notices < 0:
@@ -1317,7 +1423,7 @@ def cmd_digest(a) -> int:
                 _stderr(f"⚠ 通知拉取失败：{e}")
 
     if a.json:
-        from .client import strip_tags
+        from .client import parse_notice_attachments, strip_tags
         _print_json({
             "date": f"{today:%Y-%m-%d}",
             "week": week,
@@ -1341,7 +1447,8 @@ def cmd_digest(a) -> int:
                  "sender": it.get("createrName") or "",
                  "time": _notice_time(it),
                  "unread": str(it.get("isread", "1")) == "0",
-                 "summary": strip_tags(it.get("content") or "")[:120]}
+                 "summary": strip_tags(it.get("content") or "")[:120],
+                 "attachments": parse_notice_attachments(it.get("attachment"))}
                 for it in notices],
         })
         return 0
@@ -1370,7 +1477,7 @@ def cmd_digest(a) -> int:
               f"{name} {s:%H:%M}-{e:%H:%M}（{when} · 还有 {_fmt_countdown(mins)}）")
 
     if not a.offline:
-        print(_c(f"\n[近期作业截止（{a.days} 天内）]", "bold"))
+        print(_c(f"\n[待交作业（含已过期，未来 {a.days} 天窗）]", "bold"))
         if hw_failed:
             _stderr("⚠ 未拉到作业：" + "、".join(_clip(n, 18) for n in hw_failed[:6]))
         if not hw_rows:
@@ -1380,6 +1487,8 @@ def cmd_digest(a) -> int:
                 d = r.get("deadline_dt")
                 dl = f"{d:%m-%d %H:%M}" if d else (r.get("deadline") or "截止未知")
                 print(f"  {dl:<14} {_clip(r['course'], 18)} · {_clip(r['title'], 32)}")
+            if len(hw_rows) > 10:
+                print(_c(f"  … 其余 {len(hw_rows) - 10} 项略（完整列表见 xxt hw）", "dim"))
 
         if a.notices > 0:
             print(_c(f"\n[最新通知（{len(notices)} 条）]", "bold"))
@@ -1551,6 +1660,20 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true", help="输出 JSON（脚本/agent 友好）")
     s.set_defaults(fn=cmd_active)
 
+    s = sub.add_parser("course-notice", help="课程公告与课程介绍")
+    s.add_argument("course", help="课名关键词")
+    s.add_argument("--clazzid", default="", help="同名多班时按班号选课")
+    s.add_argument("--json", action="store_true", help="输出 JSON（脚本/agent 友好）")
+    s.set_defaults(fn=cmd_course_notice)
+
+    s = sub.add_parser("wrong", help="课程错题集")
+    s.add_argument("course", help="课名关键词")
+    s.add_argument("--clazzid", default="", help="同名多班时按班号选课")
+    s.add_argument("--kw", default="", help="按关键词搜索错题")
+    s.add_argument("--type", default="", help="按题型编号过滤")
+    s.add_argument("--json", action="store_true", help="输出 JSON（脚本/agent 友好）")
+    s.set_defaults(fn=cmd_wrong)
+
     s = sub.add_parser("exam", help="考试安排（本学期）")
     s.add_argument("--all", action="store_true", help="显示全部（含往年）")
     s.add_argument("--course", default="", help="按考试名关键词过滤")
@@ -1604,6 +1727,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("folder", nargs="?", default="", help="文件夹 id（留空根目录）")
     s.add_argument("--json", action="store_true", help="输出 JSON（脚本/agent 友好）")
     s.set_defaults(fn=cmd_pan)
+
+    s = sub.add_parser("pan-dl", help="下载个人云盘单个文件（<500MB）")
+    s.add_argument("file_id", help="文件 id（xxt pan 输出中的编号）")
+    s.add_argument("--folder", default="", help="所在文件夹 id（留空为根目录）")
+    s.add_argument("--dir", default=".", help="保存目录")
+    s.add_argument("--name", "-o", default="", help="自定义保存文件名")
+    s.add_argument("--json", action="store_true", help="输出 JSON（脚本/agent 友好）")
+    s.set_defaults(fn=cmd_pan_dl)
 
     s = sub.add_parser("ics", help="导出全学期课表 .ics")
     s.add_argument("-o", "--output", default="课表.ics")
