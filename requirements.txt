@@ -1,4 +1,5 @@
 requests>=2.28
+beautifulsoup4>=4.12,<5
 pycryptodome>=3.18
 # mcp 2.x 起 FastMCP 改名 MCPServer，server.py 两代都兼容；3.x 再改名时上界兜住
 mcp>=1.2,<3
