@@ -6,7 +6,7 @@
 
 全部接口均经真实账号实测验证（2026-09 ～ 2026-10）。
 
-## 工具列表（25 个）
+## 工具列表（28 个）
 
 | 工具 | 功能 | 关键参数 |
 |---|---|---|
@@ -19,6 +19,9 @@
 | `get_schedule` | 课表；传 `week` 看某一周（含真实日期），不传看全学期汇总 | `week?` |
 | `export_schedule_ics` | 全学期课表导出 .ics 日历（学校真实节次时间，含课前 30 分钟提醒） | `save_dir`, `filename?` |
 | `list_courses` | 我学的全部课程（含 courseid/clazzid/cpi） | 无 |
+| `list_term_courses` | 列出课程序号、班号和手选状态 | 无 |
+| `set_term_courses` | 按上一步序号替换本账号的本地手选名单 | `indices` |
+| `clear_term_courses` | 清空本账号的手选名单，恢复默认筛选 | 无 |
 | `list_materials` | 课程资料区文件列表，支持文件夹逐层下钻 | `course`, `folder_data_id?`, `folder_enc?`, `clazzid?` |
 | `find_materials` | 资料区按关键词递归搜索（免一层层翻文件夹） | `course`, `keyword`, `max_depth?`, `clazzid?` |
 | `download_material` | 下载资料文件到本地 | `course`, `data_id`, `save_dir`, `filename?`, `clazzid?` |
@@ -177,7 +180,7 @@ xxt exam [--course 课名] [--all]     # 考试安排（默认只看本学期，
 xxt notice [--unread] [--full] [--type work]  # 通知中心（--kw 关键词 / --type 附件类型过滤）
 xxt progress [--all]          # 任务点进度（默认只看本学期未完成，--all 含已完成）
 xxt chapters 数字信号处理       # 章节任务点明细树（--todo 只看没刷完的小节；支持 --clazzid）
-xxt courses                   # 课程列表（★=本学期课表内，含任课老师）
+xxt courses                   # 课程列表（★=手选课程，未手选时按缓存课表标记）
 xxt whoami                    # 姓名/学号/学校/uid/fid/学期
 xxt materials 数字信号处理    # 课程资料区（支持 --clazzid / --folder / --enc / --find）
 xxt download 数图 --find 实验 --dir D:\dst [-o 新文件名]  # 下载第一个匹配（支持 --clazzid）
@@ -204,7 +207,26 @@ xxt ics -o 课表.ics           # 全学期课表导出日历
   注意验证码与取图会话绑定，跨进程重跑可能失效——最稳是在本机终端
   直接跑一次交互流程
 - 同课两班自动去重；表格按 CJK 显示宽度对齐，GBK 控制台自动切 UTF-8 输出
-- 学期过滤规则：以课表缓存里的本学期课程为准，往年课默认不出现在 hw/exam/progress（`--all*` 参数可看全部）
+
+### 没有导入课表时，如何只查本学期课程？
+
+先列出课程，核对老师和班号，再按序号选课。设置会替换整份名单，不会修改学习通的课表或选课记录。
+
+```bash
+xxt term list              # 查看序号，★ 表示已经手选
+xxt term set 1 2 3         # 只保留这三门，重复序号自动合并
+xxt hw                     # 只查手选课程的待交作业
+xxt progress               # 只查手选课程的任务点
+xxt hw --all-courses       # 临时查全部课程，不改名单
+xxt term clear             # 清空手选名单，恢复默认行为
+```
+
+MCP 先用 `list_term_courses`，按用户选择调用 `set_term_courses(indices=[1, 2, 3])`。清空用 `clear_term_courses`。序号以最近一次列出的名单为准，顺序改变时请重新列出并核对。名单保存后按课程 ID 和班级 ID 匹配，同名班级互不影响。若有课程失效，查询会停止，请重新设置或清空。
+
+- CLI 的 `hw`、`progress` 优先手选，未手选时按原课表筛选。两者都可用 `--all-courses` 查全部。
+- MCP 的 `get_homework_deadlines` 和 `get_progress_overview` 默认优先手选，未手选时沿用全部课程。传 `current_term_only=true` 优先手选，没有名单时按原本学期规则查询。显式传 `false` 可忽略手选和课表筛选。
+- `digest` 和 `get_daily_brief` 的作业部分也使用手选名单。手选不生成上课时间，不影响考试筛选。没有课表缓存时，手选模式下的简报不会自动拉取整学期课表。
+- 名单保存在数据目录的 `term_courses/` 下，按账号分文件，课程与班级编号以明文保存。另存课程顺序摘要用于核对序号。换学期后请重新设置或清空。
 
 ## 会话与安全设计
 
@@ -324,7 +346,8 @@ base 页：姓名（`aria-label="账号：X"`）、学校（`#siteName` title）
 ```
 xuexitong_mcp/
 ├── client.py          # 接口层：会话 / 登录 / 重试 / 原子写盘 / 页面解析（返回结构化数据）
-├── server.py          # MCP 工具层：25 个工具
+├── server.py          # MCP 工具层：28 个工具
+├── term.py            # 本账号手选名单与课程范围筛选
 ├── questions.py       # 题目预览、题图校验与读取
 ├── cli.py             # 命令行 xxt（查询 + 资料下载 + 管道自动 JSON）
 ├── weekgrid.py        # 终端课表网格渲染纯函数（自适应终端宽度 + CJK/ANSI 对齐）

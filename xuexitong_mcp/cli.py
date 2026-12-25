@@ -44,6 +44,8 @@ import sys
 import unicodedata
 from pathlib import Path
 
+from . import term
+
 # ---------------------------------------------------------------- 终端基础
 
 _RESET = "\033[0m"
@@ -423,21 +425,47 @@ def cmd_status(a) -> int:
     return 0
 
 
+def cmd_term(a) -> int:
+    """管理本账号的本学期手选名单。"""
+    cli = _client()
+    _login_or_die(cli)
+    result = term.manage(cli, a.action, getattr(a, "indices", None))
+    if a.json:
+        _print_json(result)
+    elif a.action == "clear":
+        print(result["message"])
+    else:
+        print("★ 手选课程" if result["source"] == "manual" else "尚未手选，使用默认筛选")
+        for row in result["courses"]:
+            mark = "★" if row["selected"] else " "
+            print(f"{row['index']:>3} {mark} {row['name']} | {row['teacher']} | 班号 {row['clazzid']}")
+        if result["missing"]:
+            _stderr(f"有 {result['missing']} 门手选课程已失效，请重新设置或清空。")
+    return 0
+
+
 def cmd_courses(a) -> int:
     cli = _client()
     _login_or_die(cli)
     sc = _cached_schedule()
+    manual = term.load(cli)
     names = _active_names(sc) if sc is not None else set()
     rows = cli.fetch_courses()
+
+    def active(c):
+        return term.key(c) in manual.keys if manual else c["name"] in names
+
     if a.json:
         _print_json([
             {"name": c["name"], "teacher": c.get("teacher") or "",
              "courseid": c["courseid"], "clazzid": c["clazzid"],
-             "active": c["name"] in names}
+             "active": active(c)}
             for c in rows])
         return 0
-    active_cnt = sum(1 for c in rows if c["name"] in names)
+    active_cnt = sum(1 for c in rows if active(c))
     hint = f"本学期 {active_cnt} 门，★=课表内" if sc is not None else "无课表缓存，运行 xxt refresh 可标出本学期 ★"
+    if manual:
+        hint = f"本学期 {active_cnt} 门，★=手选"
     print(_c(f"共 {len(rows)} 门课（{hint}）", "dim"))
     has_teacher = any(c.get("teacher") for c in rows)
     header = f"  {_pad('课程', 34)}"
@@ -447,7 +475,7 @@ def cmd_courses(a) -> int:
     print(_c(header, "bold"))
     print(_c("─" * (69 if has_teacher else 53), "dim"))
     for c in rows:
-        star = c["name"] in names
+        star = active(c)
         tag = _c("★", "green") if star else " "
         line = f"{tag} {_pad(_clip(c['name'], 32), 34)}"
         if has_teacher:
@@ -695,20 +723,21 @@ def cmd_hw(a) -> int:
         return 1
     cli = _client()
     _login_or_die(cli)
-    names = _active_names(_term_schedule(cli)) if not a.all_courses else None
-    if a.course and names is not None:
+    scope = None if a.all_courses else term.load(cli) or _active_names(_term_schedule(cli))
+    if a.course and isinstance(scope, set):
         # --course 下推到 only_courses：只扫匹配的课，别为看一门课付全学期
         # 的逐课作业请求
         kw = a.course.casefold()
-        matched = {n for n in names if kw in n.casefold()}
+        matched = {n for n in scope if kw in n.casefold()}
         if not matched:
             _stderr(f"本学期课表里没有包含「{a.course}」的课"
                     f"（--all-courses 可看全部课）")
             return 1
-        names = matched
+        scope = matched
     failed: list[str] = []
     rows = cli.fetch_deadline_overview(
-        horizon_days=days, only_courses=names, errors=failed)
+        course=a.course if isinstance(scope, term.ManualTerm) else None,
+        horizon_days=days, only_courses=scope, errors=failed)
     if failed:
         # 拉取失败的课静默跳过=假阴性（用户以为没作业实则拉不到）——必须亮出来
         _stderr("⚠ 这些课的作业没拉到（可能未开放作业功能）："
@@ -1041,8 +1070,8 @@ def cmd_notice(a) -> int:
 def cmd_progress(a) -> int:
     cli = _client()
     _login_or_die(cli)
-    names = _active_names(_term_schedule(cli)) if not a.all_courses else None
-    rows = cli.fetch_progress_overview(only_courses=names)
+    scope = None if a.all_courses else term.load(cli) or _active_names(_term_schedule(cli))
+    rows = cli.fetch_progress_overview(only_courses=scope)
     # 同课两班去重：total 优先（10/10 已完成的班不该压掉 3/20 还差 17 个的班，
     # 旧键序 done 优先会让这门课从待办看板整个消失）
     best: dict[str, dict] = {}
@@ -1395,10 +1424,13 @@ def cmd_digest(a) -> int:
     today = now.date()
     sc = _cached_schedule()
     cli = None
-    if sc is None and not a.offline:
+    manual = None
+    if not a.offline:
         cli = _client()
         _login_or_die(cli)
-        sc = _term_schedule(cli)
+        manual = term.load(cli)
+        if sc is None and not manual:
+            sc = _term_schedule(cli)
     week = _current_week(sc, today) if sc else 0
     today_rows = _today_rows(sc) if sc else []
     nxt = _next_lesson(sc, now) if sc else None
@@ -1407,15 +1439,14 @@ def cmd_digest(a) -> int:
     hw_failed: list[str] = []
     notices: list[dict] = []
     if not a.offline:
-        if cli is None:
-            cli = _client()
-            _login_or_die(cli)
-        names = _active_names(sc) if sc else None
+        names = manual or _active_names(sc or {})
         try:
             hw_rows = cli.fetch_deadline_overview(
                 horizon_days=a.days, only_courses=names, errors=hw_failed)
         except Exception as e:
             _stderr(f"⚠ 作业截止拉取失败：{e}")
+            if manual:
+                return 1
         if a.notices > 0:
             try:
                 notices = cli.fetch_notices(limit=min(a.notices, 50))
@@ -1605,6 +1636,16 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true", help="输出 JSON（脚本/agent 友好）")
     s.set_defaults(fn=cmd_courses)
 
+    s = sub.add_parser("term", help="手选本学期课程（无课表也可用）")
+    actions = s.add_subparsers(dest="action", required=True)
+    for action, help_text in (("list", "查看课程序号和手选名单"), ("set", "替换手选名单"),
+                              ("clear", "清空手选名单并恢复默认筛选")):
+        cmd = actions.add_parser(action, help=help_text)
+        if action == "set":
+            cmd.add_argument("indices", nargs="+", type=int, help="term list 里的序号")
+        cmd.add_argument("--json", action="store_true", help="输出 JSON")
+        cmd.set_defaults(fn=cmd_term)
+
     s = sub.add_parser("today", help="今天的课")
     s.add_argument("--json", action="store_true", help="输出 JSON（脚本/agent 友好）")
     s.set_defaults(fn=cmd_today)
@@ -1622,7 +1663,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("hw", help="待交作业截止看板（本学期）")
     s.add_argument("--all-courses", action="store_true",
                    help="不过滤往年课（默认只看本学期）")
-    s.add_argument("--course", default="",
+    s.add_argument("--course", default=None,
                    help="只看课名包含关键词的作业")
     s.add_argument("--days", type=int, default=90,
                    help="只看未来 N 天内截止的作业（默认 90）")

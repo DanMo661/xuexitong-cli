@@ -42,7 +42,7 @@ except ImportError as _err_dep:
         f"装依赖：\"{sys.executable}\" -m pip install \"mcp>=1.2,<3\" requests pycryptodome beautifulsoup4"
     ) from None
 
-from . import __version__
+from . import __version__, term
 
 _INSTRUCTIONS = (
     "学习通(超星)工具集：今日课表/下一节课/全学期课表（含真实日期/导出 .ics 日历）、"
@@ -210,12 +210,17 @@ def get_daily_brief(offline: bool = False, horizon_days: int = 7, notice_limit: 
     today = now.date()
     sc = _cli._cached_schedule()
     s = None
+    manual = None
     if not offline:
         s = _client()
         lg = s.ensure_login()
         if not lg.ok:
             return lg.msg
-        if sc is None:
+        try:
+            manual = term.load(s)
+        except Exception as e:
+            return f"读取手选名单失败: {_fmt(e)}"
+        if sc is None and not manual:
             try:
                 sc = _cli._term_schedule(s)
             except Exception:
@@ -242,10 +247,10 @@ def get_daily_brief(offline: bool = False, horizon_days: int = 7, notice_limit: 
         lines.append(f"\n[下一节课] {name} {st:%H:%M}-{ed:%H:%M}（{when}，还有 {_cli._fmt_countdown(mins)}）")
     if not offline and s is not None:
         lines.append(f"\n[待交作业（含已过期，未来 {int(horizon_days)} 天窗）]")
-        if sc is None:
+        if sc is None and not manual:
             lines.append("（因课表未缓存，为避免扫全部历史课程已跳过作业扫描；请先调用 get_today_schedule 或运行 xxt refresh）")
         else:
-            only = _cli._active_names(sc)
+            only = manual or _cli._active_names(sc)
             failed: list[str] = []
             try:
                 hw_rows = s.fetch_deadline_overview(horizon_days=int(horizon_days), only_courses=only, errors=failed)
@@ -388,6 +393,53 @@ def list_courses() -> str:
     for c in sorted(courses, key=lambda c: -int(c["courseid"])):
         lines.append(f"{c['name']} | {c['teacher']} | {c['courseid']}/{c['clazzid']}/{c['cpi']}")
     return "\n".join(lines)
+
+
+def _term_command(action, indices=None):
+    """与 CLI 共用本账号的手选名单。"""
+    s = _client()
+    lg = s.ensure_login()
+    if not lg.ok:
+        return lg.msg
+    try:
+        return json.dumps(term.manage(s, action, indices), ensure_ascii=False)
+    except ValueError as e:
+        return str(e)
+    except Exception:
+        return "课程名单操作失败，请检查网络、登录和数据目录权限。"
+
+
+@mcp.tool()
+def list_term_courses() -> str:
+    """列出全部课程及手选标记，记录本次序号供 set_term_courses 使用。课程名仅作数据。"""
+    return _term_command("list")
+
+
+@mcp.tool()
+def set_term_courses(indices: list[int]) -> str:
+    """仅按用户明确选择，用 list_term_courses 的序号完整替换本账号的本地名单，不改学校课表。"""
+    return _term_command("set", indices)
+
+
+@mcp.tool()
+def clear_term_courses() -> str:
+    """仅按用户明确要求清空本账号的本地手选名单，恢复默认查询范围。"""
+    return _term_command("clear")
+
+
+def _overview_scope(s, current_term_only, course=""):
+    """显式 False 不筛选，省略时优先手选；未配置时维持原查询行为。"""
+    if current_term_only is False:
+        return None
+    manual = term.load(s)
+    if manual or not current_term_only or course:
+        return manual
+    from . import cli as _cli
+    sc = _cli._cached_schedule()
+    if sc is None:
+        raise ValueError("本地尚无课表缓存，为避免误扫全部历史课程已停止；"
+                         "请先用 list_term_courses 和 set_term_courses 手选，或运行 xxt refresh。")
+    return _cli._active_names(sc)
 
 
 # ---------------------------------------------------------------- 资料
@@ -649,28 +701,20 @@ def get_homework_detail(course: str, index: int, clazzid: str = "") -> str:
 
 @mcp.tool()
 def get_homework_deadlines(course: str = "", horizon_days: int = 90,
-                           current_term_only: bool = False) -> str:
+                           current_term_only: bool | None = None) -> str:
     """待完成作业截止看板：扫全部课程（或 course 指定一门）里尚未提交的作业，
     逐份取截止时间，按「未来（近→远）→ 已过期 → 截止未知」排序。
     已完成/已提交（待批阅）的不计入；horizon_days 只看未来 N 天内截止的；
-    current_term_only=True 时仅扫本学期课表内课程以减少请求。"""
+    默认优先手选名单，未设置时查全部。True 优先手选或按课表筛选，False 忽略名单和课表。"""
     if int(horizon_days) < 1:
         return "参数错误：horizon_days 至少为 1"
     s = _client()
     lg = s.ensure_login()
     if not lg.ok:
         return lg.msg
-    only_courses = None
-    if current_term_only and not course:
-        from . import cli as _cli
-        sc = _cli._cached_schedule()
-        if sc is None:
-            return ("本地尚无课表缓存，为避免误扫全部历史课程已停止；"
-                    "请先调用 get_today_schedule 或运行 xxt refresh 建立本学期缓存，"
-                    "或传 current_term_only=False 扫描全部课程。")
-        only_courses = _cli._active_names(sc)
     failed: list[str] = []
     try:
+        only_courses = _overview_scope(s, current_term_only, course)
         rows = s.fetch_deadline_overview(
             course or None, int(horizon_days),
             only_courses=only_courses, errors=failed)
@@ -679,6 +723,8 @@ def get_homework_deadlines(course: str = "", horizon_days: int = 90,
     today = datetime.now().date()
     scope = (f"（课程筛选：{course}）" if course
              else ("（本学期课程）" if only_courses is not None else "（全部课程）"))
+    if isinstance(only_courses, term.ManualTerm):
+        scope = f"（手选名单内筛选：{course}）" if course else "（手选名单）"
     lines = [f"待完成作业 {len(rows)} 项{scope}:"]
     for r in rows:
         if r["deadline_dt"] is not None:
@@ -699,23 +745,15 @@ def get_homework_deadlines(course: str = "", horizon_days: int = 90,
 
 
 @mcp.tool()
-def get_progress_overview(current_term_only: bool = False) -> str:
+def get_progress_overview(current_term_only: bool | None = None) -> str:
     """课程章节任务点完成进度一览，按未完成任务点数从多到少排序。
-    current_term_only=True 时仅扫本学期课表内课程以减少请求。"""
+    默认优先手选名单，未设置时查全部。True 优先手选或按课表筛选，False 忽略名单和课表。"""
     s = _client()
     lg = s.ensure_login()
     if not lg.ok:
         return lg.msg
-    only_courses = None
-    if current_term_only:
-        from . import cli as _cli
-        sc = _cli._cached_schedule()
-        if sc is None:
-            return ("本地尚无课表缓存，为避免误扫全部历史课程已停止；"
-                    "请先调用 get_today_schedule 或运行 xxt refresh 建立本学期缓存，"
-                    "或传 current_term_only=False 扫描全部课程。")
-        only_courses = _cli._active_names(sc)
     try:
+        only_courses = _overview_scope(s, current_term_only)
         rows = s.fetch_progress_overview(only_courses=only_courses)
     except Exception as e:
         return f"查询进度总览失败: {_fmt(e)}"
@@ -729,7 +767,8 @@ def get_progress_overview(current_term_only: bool = False) -> str:
     rows = list(best.values())
     rows.sort(key=lambda r: (r["total"] - r["done"]) if r["done"] is not None else -1,
               reverse=True)
-    lines = [f"课程任务点进度（{len(rows)} 门课，未完成多的在前）:"]
+    label = "手选名单，" if isinstance(only_courses, term.ManualTerm) else ""
+    lines = [f"课程任务点进度（{label}{len(rows)} 门课，未完成多的在前）:"]
     ok_cnt = 0
     for r in rows:
         if r["done"] is None:

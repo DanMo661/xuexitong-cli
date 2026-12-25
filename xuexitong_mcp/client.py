@@ -30,6 +30,8 @@ from datetime import date, datetime, time as dtime, timedelta, timezone
 from Crypto.Cipher import AES
 from Crypto.Util.Padding import pad, unpad
 
+from .term import ManualTerm, filter_courses
+
 # ---------------------------------------------------------------- 常量
 
 TIMEOUT = 20.0            # 常规接口超时（秒）
@@ -1247,7 +1249,7 @@ class ChaoxingClient:
 
     def fetch_deadline_overview(self, course: str | None = None,
                                 horizon_days: int = 90,
-                                only_courses: set[str] | None = None,
+                                only_courses: set[str] | ManualTerm | None = None,
                                 errors: list[str] | None = None
                                 ) -> list[dict]:
         """全部（或 course 指定一门）课程的未完成作业 → 截止看板数据。
@@ -1256,21 +1258,18 @@ class ChaoxingClient:
         已完成/已提交（待批阅）的直接跳过，只对未提交的取详情。
         返回按"未来（近→远）→ 已过期（最久→最近）→ 截止未知"排序的行；
         horizon_days 只收未来 N 天内截止的（已过期与截止未知始终保留）。
-        only_courses：课名集合（双向包含匹配）——CLI/巡检只看本学期课。
+        only_courses：课表名称集合或按课程与班级编号匹配的手选名单。
         errors：传入 list 时，拉取失败的课名会 append 进去——调用方
         （CLI/巡检）据此区分"真没作业"和"拉取失败"，不汇报就是漏交风险。
         """
-        if course:
+        if course and not isinstance(only_courses, ManualTerm):
             found = self.find_course(course)
             if not found:
                 raise RuntimeError(f"未找到包含「{course}」的课程")
             courses = [found]
         else:
             courses = self.fetch_courses()
-        if only_courses is not None:   # None=不过滤；空集=本学期真空课表，不退化扫历史课
-            courses = [c for c in courses
-                       if any(k in c["name"] or c["name"] in k
-                              for k in only_courses)]
+        courses = filter_courses(courses, only_courses, course)
         today = datetime.now(_TZ_CN).date()
         horizon = today + timedelta(days=max(1, horizon_days))
         rows: list[dict] = []
@@ -1311,18 +1310,13 @@ class ChaoxingClient:
                 if r["deadline_dt"] is None or r["deadline_dt"].date() <= horizon]
 
     def fetch_progress_overview(self, stop_check=None,
-                                only_courses: set[str] | None = None
+                                only_courses: set[str] | ManualTerm | None = None
                                 ) -> list[dict]:
         """全部课程的章节任务点完成进度一览（逐课查询，逐课容错，
         未开放章节功能的课记 error 而不是让整个看板失败）。
         stop_check 返回 True 时尽快中止（退出程序时用）。
-        only_courses：课名集合（双向包含）——只查本学期课。"""
-        if only_courses is not None:   # None=不过滤；空集=本学期真空课表，不退化扫历史课
-            courses = [c for c in self.fetch_courses()
-                       if any(k in c["name"] or c["name"] in k
-                              for k in only_courses)]
-        else:
-            courses = self.fetch_courses()
+        only_courses：课表名称集合或手选名单。"""
+        courses = filter_courses(self.fetch_courses(), only_courses)
         out: list[dict] = []
         for co in courses:
             if stop_check and stop_check():

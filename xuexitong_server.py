@@ -5,7 +5,7 @@ r"""直接运行入口（兼容旧 MCP 配置写法）。
 （client.py 接口层 + server.py 工具层），行为与旧单文件版兼容。
 新装推荐用 `pip install -e .` 后运行 `xuexitong-mcp` 或 `python -m xuexitong_mcp`。
 
-工具总览（25 个）：
+工具总览（28 个）：
     login                  登录并持久化会话
     get_status             本机状态（数据目录/凭据/缓存/教学周，零网络）
     get_profile            个人资料（姓名/学号/学校/uid/fid/学期）
@@ -15,6 +15,9 @@ r"""直接运行入口（兼容旧 MCP 配置写法）。
     get_schedule           本学期课表（可选按周过滤；周过滤时显示真实日期）
     export_schedule_ics    课表导出 .ics 日历（学校真实节次时间，含课前提醒）
     list_courses           我学的课程列表
+    list_term_courses      查看课程序号和本学期手选名单
+    set_term_courses       按序号替换本地手选名单
+    clear_term_courses     清空手选名单，恢复默认筛选
     list_materials         课程资料区（支持文件夹下钻）
     find_materials         资料区按关键词递归搜索
     download_material      下载资料文件（流式写盘）
