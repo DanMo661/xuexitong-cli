@@ -329,7 +329,7 @@ def test_mcp_new_tools_and_unread_fix():
          "attachment": '[{"attachmentType":25,"att_web":{"examOrWork":"work","title":"实验6"}}]'},
     ]
 
-    def _fake_deadlines(course=None, horizon_days=90, only_courses=None, errors=None):
+    def _fake_deadlines(course=None, horizon_days=90, only_courses=None, errors=None, **kwargs):
         if errors is not None:
             errors.append("体育课")
         return []
