@@ -335,7 +335,8 @@ def test_mcp_new_tools_and_unread_fix():
         return []
 
     fake.fetch_deadline_overview.side_effect = _fake_deadlines
-    with patch.object(server, "_client", return_value=fake):
+    with patch.object(server, "_client", return_value=fake), \
+         patch.object(server.term, "load", return_value=None):
         act_txt = server.list_course_activities("数字信号", ongoing_only=True, clazzid="9")
         assert "普通签到" in act_txt and "进行中" in act_txt and "未参与" in act_txt
         notice_txt = server.list_notices(unread_only=True)
@@ -401,7 +402,8 @@ def test_mcp_current_term_only_guard_and_new_unlocked_tools():
     fake.download_pan_file.return_value = {"path": "/tmp/a.pdf", "size": 1024, "name": "a.pdf"}
 
     with patch.object(server, "_client", return_value=fake), \
-         patch.object(xxt, "_cached_schedule", return_value=None):
+         patch.object(xxt, "_cached_schedule", return_value=None), \
+         patch.object(server.term, "load", return_value=None):
         msg = server.get_homework_deadlines(current_term_only=True)
         assert "本地尚无课表缓存" in msg
         fake.fetch_deadline_overview.assert_not_called()

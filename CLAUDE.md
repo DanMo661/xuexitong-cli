@@ -13,12 +13,14 @@ xuexitong_mcp/
   questions.py   # 作业题目预览、HTML 清洗与题图校验读取
   cli.py         # 命令行 xxt（查询 + 资料下载 + 管道自动 JSON）
   weekgrid.py    # 终端课表网格纯函数（自适应终端宽度 + CJK/ANSI 对齐）
-  server.py      # MCP 服务器（25 工具），依赖 client / questions
+  term.py        # 本地手选名单，按账号隔离并按课程和班级编号筛选
+  server.py      # MCP 服务器（28 工具），依赖 client / questions / term
 tests/
   run_tests.py   # 协议层 + 下载 + MCP 核心单测入口（自动串跑全部子测试）
   test_cli.py    # CLI 解析与渲染纯函数单测
   test_weekgrid.py   # 终端课表网格单测
   test_questions.py  # 作业题目预览与题图安全单测
+  test_term.py   # 名单管理与查询范围测试
 ```
 
 ## 硬约束
