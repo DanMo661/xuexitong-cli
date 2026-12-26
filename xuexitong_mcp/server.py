@@ -14,6 +14,8 @@ import os
 import sys
 from datetime import datetime, timedelta
 
+from .homework_scan import ScanPaused
+
 try:  # mcp 1.x
     from mcp.server.fastmcp import FastMCP
 except ImportError as _err_1x:
@@ -254,7 +256,7 @@ def get_daily_brief(offline: bool = False, horizon_days: int = 7, notice_limit: 
             failed: list[str] = []
             try:
                 hw_rows = s.fetch_deadline_overview(horizon_days=int(horizon_days), only_courses=only, errors=failed)
-                if not hw_rows:
+                if not hw_rows and not failed:
                     lines.append("（没有待完成作业）")
                 for r in hw_rows[:10]:
                     dl = f"{r['deadline_dt']:%Y-%m-%d %H:%M}" if r.get("deadline_dt") else (r.get("deadline") or "截止未知")
@@ -263,6 +265,8 @@ def get_daily_brief(offline: bool = False, horizon_days: int = 7, notice_limit: 
                     lines.append(f"… 其余 {len(hw_rows) - 10} 项略（完整列表请调用 get_homework_deadlines）")
                 if failed:
                     lines.append(f"⚠ 以下课程作业拉取失败：{'、'.join(failed[:6])}")
+            except ScanPaused as exc:
+                return "\n".join(lines + [str(exc)])
             except Exception as e:
                 lines.append(f"（作业截止获取失败: {_fmt(e)}）")
         if int(notice_limit) > 0:
@@ -701,13 +705,19 @@ def get_homework_detail(course: str, index: int, clazzid: str = "") -> str:
 
 @mcp.tool()
 def get_homework_deadlines(course: str = "", horizon_days: int = 90,
-                           current_term_only: bool | None = None) -> str:
+                           current_term_only: bool | None = None,
+                           refresh: bool = False, resume: bool = False) -> str:
     """待完成作业截止看板：扫全部课程（或 course 指定一门）里尚未提交的作业，
     逐份取截止时间，按「未来（近→远）→ 已过期 → 截止未知」排序。
+    默认复用列表 2 分钟、已知截止 6 小时。refresh=True 单次刷新，不解除暂停。
+    遇验证立即停止，仅在本人确认限制已解除后按原范围加 resume=True 续查，禁止自动重试。
     已完成/已提交（待批阅）的不计入；horizon_days 只看未来 N 天内截止的；
     默认优先手选名单，未设置时查全部。True 优先手选或按课表筛选，False 忽略名单和课表。"""
     if int(horizon_days) < 1:
         return "参数错误：horizon_days 至少为 1"
+    if refresh and resume:
+        return "参数错误：refresh 与 resume 不能同时使用"
+    paused = None
     s = _client()
     lg = s.ensure_login()
     if not lg.ok:
@@ -717,7 +727,9 @@ def get_homework_deadlines(course: str = "", horizon_days: int = 90,
         only_courses = _overview_scope(s, current_term_only, course)
         rows = s.fetch_deadline_overview(
             course or None, int(horizon_days),
-            only_courses=only_courses, errors=failed)
+            only_courses=only_courses, errors=failed, refresh=refresh, resume=resume)
+    except ScanPaused as exc:
+        paused, rows = str(exc), exc.rows
     except Exception as e:
         return f"查询截止看板失败: {_fmt(e)}"
     today = datetime.now().date()
@@ -726,6 +738,8 @@ def get_homework_deadlines(course: str = "", horizon_days: int = 90,
     if isinstance(only_courses, term.ManualTerm):
         scope = f"（手选名单内筛选：{course}）" if course else "（手选名单）"
     lines = [f"待完成作业 {len(rows)} 项{scope}:"]
+    if paused:
+        lines = [paused, f"本轮已核实 {len(rows)} 项{scope}（不完整）:"]
     for r in rows:
         if r["deadline_dt"] is not None:
             delta = (r["deadline_dt"].date() - today).days
@@ -736,7 +750,7 @@ def get_homework_deadlines(course: str = "", horizon_days: int = 90,
         else:
             when = "截止未知（详情页未给出）"
         lines.append(f"{when} | {r['course']} | {r['title']} | {r['status']}")
-    if not rows:
+    if not rows and not paused and not failed:
         lines.append("（没有未完成的作业）")
     if failed:
         lines.append(f"⚠ 以下课程作业未拉到（可能未开放作业功能）：{'、'.join(failed[:8])}"

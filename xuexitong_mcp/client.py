@@ -1219,6 +1219,9 @@ class ChaoxingClient:
         items = re.findall(
             r'<li onclick="goTask\(this\);" data="([^"]+)"[\s\S]*?'
             r'<p class="overHidden2 fl">([^<]+)</p>[\s\S]*?<p class="status fl">([^<]*)</p>', html)
+        if (m_prog and len(items) != int(m_prog[2])) or (
+                not items and not m_prog and not re.search(r"暂无(?:相关|任何)?作业|没有作业", strip_tags(html))):
+            raise RuntimeError("无法核实完整作业列表。")
         result = {
             "progress": (int(m_prog.group(1)), int(m_prog.group(2))) if m_prog else None,
             "items": [{"index": i + 1, "title": t.strip(), "status": s.strip(),
@@ -1250,7 +1253,8 @@ class ChaoxingClient:
     def fetch_deadline_overview(self, course: str | None = None,
                                 horizon_days: int = 90,
                                 only_courses: set[str] | ManualTerm | None = None,
-                                errors: list[str] | None = None
+                                errors: list[str] | None = None, *,
+                                refresh: bool = False, resume: bool = False
                                 ) -> list[dict]:
         """全部（或 course 指定一门）课程的未完成作业 → 截止看板数据。
 
@@ -1261,43 +1265,31 @@ class ChaoxingClient:
         only_courses：课表名称集合或按课程与班级编号匹配的手选名单。
         errors：传入 list 时，拉取失败的课名会 append 进去——调用方
         （CLI/巡检）据此区分"真没作业"和"拉取失败"，不汇报就是漏交风险。
+        refresh 单次强刷，resume 仅供用户确认解除限制后续查。中断抛出 ScanPaused，
+        其中 rows 是部分结果。缓存摘要不保存签名链接，命中时 url 为空。
         """
-        if course and not isinstance(only_courses, ManualTerm):
-            found = self.find_course(course)
-            if not found:
-                raise RuntimeError(f"未找到包含「{course}」的课程")
-            courses = [found]
-        else:
-            courses = self.fetch_courses()
-        courses = filter_courses(courses, only_courses, course)
+        from .homework_scan import scan, ScanPaused
+        if only_courses == set():
+            return []
+
+        def resolve(reader):
+            if course and not isinstance(only_courses, ManualTerm):
+                found = reader.find_course(course)
+                if not found:
+                    raise RuntimeError(f"未找到包含「{course}」的课程")
+                courses = [found]
+            else:
+                courses = reader.fetch_courses()
+            return filter_courses(courses, only_courses, course)
         today = datetime.now(_TZ_CN).date()
         horizon = today + timedelta(days=max(1, horizon_days))
-        rows: list[dict] = []
-        for co in courses:
-            try:
-                hw = self.fetch_homework(co)
-            except Exception:
-                # 未开放作业功能的课（无 workEnc）跳过，但要让调用方知道
-                if errors is not None:
-                    errors.append(co["name"])
-                continue
-            for it in hw["items"]:
-                if not is_homework_pending(it["status"]):
-                    continue
-                row = {"course": co["name"], "title": it["title"],
-                       "status": it["status"] or "未知",
-                       "url": it["url"] if it["url"].startswith("http") else "",
-                       "deadline": None, "deadline_dt": None}
-                if it["url"].startswith("http"):
-                    try:
-                        detail = parse_homework_detail(self.get(it["url"]).text)
-                        row["deadline"] = detail["deadline"]
-                        if detail["deadline"]:
-                            row["deadline_dt"] = nearest_datetime_for(
-                                detail["deadline"], today)
-                    except Exception:
-                        pass  # 详情页拉不到就标记"截止未知"，不中断看板
-                rows.append(row)
+        paused = None
+        try:
+            rows = scan(self, resolve, errors, refresh, resume)
+        except ScanPaused as exc:
+            paused, rows = exc, exc.rows
+        for row in rows:
+            row["deadline_dt"] = nearest_datetime_for(row["deadline"], today) if row["deadline"] else None
 
         def sort_key(r: dict):
             dt = r["deadline_dt"]
@@ -1306,8 +1298,11 @@ class ChaoxingClient:
             return (1 if dt.date() < today else 0, dt)
 
         rows.sort(key=sort_key)
-        return [r for r in rows
-                if r["deadline_dt"] is None or r["deadline_dt"].date() <= horizon]
+        visible = [r for r in rows if r["deadline_dt"] is None or r["deadline_dt"].date() <= horizon]
+        if paused:
+            paused.rows = visible
+            raise paused
+        return visible
 
     def fetch_progress_overview(self, stop_check=None,
                                 only_courses: set[str] | ManualTerm | None = None

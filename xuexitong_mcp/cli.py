@@ -713,6 +713,7 @@ def cmd_week(a) -> int:
 
 
 def cmd_hw(a) -> int:
+    from .homework_scan import ScanPaused
     if a.course is not None and not a.course.strip():
         # 空串若静默放行=意图收窄却被扩成全学期逐课扫描；先于登录探测
         _stderr("--course 关键词不能为空")
@@ -735,9 +736,15 @@ def cmd_hw(a) -> int:
             return 1
         scope = matched
     failed: list[str] = []
-    rows = cli.fetch_deadline_overview(
-        course=a.course if isinstance(scope, term.ManualTerm) else None,
-        horizon_days=days, only_courses=scope, errors=failed)
+    paused = None
+    try:
+        rows = cli.fetch_deadline_overview(
+            course=a.course if isinstance(scope, term.ManualTerm) else None,
+            horizon_days=days, only_courses=scope, errors=failed,
+            refresh=a.refresh, resume=a.resume)
+    except ScanPaused as exc:
+        paused, rows = str(exc), exc.rows
+        _stderr(paused)
     if failed:
         # 拉取失败的课静默跳过=假阴性（用户以为没作业实则拉不到）——必须亮出来
         _stderr("⚠ 这些课的作业没拉到（可能未开放作业功能）："
@@ -747,13 +754,16 @@ def cmd_hw(a) -> int:
         kw = a.course.casefold()
         rows = [r for r in rows if kw in str(r["course"]).casefold()]
     if a.json:
-        _print_json([
+        items = [
             {"course": r["course"], "title": r["title"], "status": r["status"],
              "deadline": _jdt(r.get("deadline_dt")) or r.get("deadline"),
              "url": r.get("url") or ""}
-            for r in rows])
-        return 0
+            for r in rows]
+        _print_json({"stopped": paused, "complete": False, "items": items} if paused else items)
+        return 3 if paused else 0
     if not rows:
+        if paused or failed:
+            return 3 if paused else 1
         what = f"「{a.course}」" if a.course else ""
         print(_c(f"没有待交的作业 {what}✓", "green"))
         return 0
@@ -776,7 +786,7 @@ def cmd_hw(a) -> int:
             else:
                 left = f"{int(delta // 86400)} 天"
         print(_row([dl, left, _clip(r["course"], 22), _clip(r["title"], 40)], widths))
-    return 0
+    return 3 if paused else 0
 
 
 def _hw_status_style(status: str) -> tuple[str, str]:
@@ -1417,6 +1427,7 @@ def cmd_pan_dl(a) -> int:
 
 def cmd_digest(a) -> int:
     """每日简报：今日课表 + 下一节课 + 近期截止作业 + 最新通知（--offline 零网络）。"""
+    from .homework_scan import ScanPaused
     if a.days < 1 or a.notices < 0:
         _stderr("--days 至少为 1，--notices 不能为负")
         return 1
@@ -1443,6 +1454,11 @@ def cmd_digest(a) -> int:
         try:
             hw_rows = cli.fetch_deadline_overview(
                 horizon_days=a.days, only_courses=names, errors=hw_failed)
+        except ScanPaused as exc:
+            _stderr(str(exc))
+            if a.json:
+                _print_json({"stopped": str(exc), "complete": False})
+            return 3
         except Exception as e:
             _stderr(f"⚠ 作业截止拉取失败：{e}")
             if manual:
@@ -1511,7 +1527,7 @@ def cmd_digest(a) -> int:
         print(_c(f"\n[待交作业（含已过期，未来 {a.days} 天窗）]", "bold"))
         if hw_failed:
             _stderr("⚠ 未拉到作业：" + "、".join(_clip(n, 18) for n in hw_failed[:6]))
-        if not hw_rows:
+        if not hw_rows and not hw_failed:
             print(_c("  没有待交作业 ✓", "green"))
         else:
             for r in hw_rows[:10]:
@@ -1667,6 +1683,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="只看课名包含关键词的作业")
     s.add_argument("--days", type=int, default=90,
                    help="只看未来 N 天内截止的作业（默认 90）")
+    policy = s.add_mutually_exclusive_group()
+    policy.add_argument("--refresh", action="store_true", help="本次刷新作业列表和截止详情，不解除暂停")
+    policy.add_argument("--resume", action="store_true", help="本人确认验证或限流解除后继续上次查询")
     s.add_argument("--json", action="store_true", help="输出 JSON（脚本/agent 友好）")
     s.set_defaults(fn=cmd_hw)
 

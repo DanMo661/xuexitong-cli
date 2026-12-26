@@ -17,8 +17,8 @@ def clean(value):
     return re.sub(r"(?i)(?:https?:)?//\S+|\b(?:enc|token|cookie|uid|cpi|password)=\S+", "[已省略]", value).strip()
 
 
-def parse_questions(html):
-    """只收集可见题干和选项，图片按出现顺序编号。"""
+def visible_page(html):
+    """先移除隐藏的验证模板，供题目预览和作业看板共同识别验证页。"""
     soup = BeautifulSoup(html, "html.parser")
     for node in soup.find_all(True):
         if node.decomposed or not node.attrs:
@@ -29,10 +29,22 @@ def parse_questions(html):
                 or re.search(r"display\s*:\s*none|visibility\s*:\s*hidden", node.get("style", ""), re.I)
                 or set(classes).intersection({"hidden", "hide", "d-none"})):
             node.decompose()
-    if (soup.select_one(".verify-mask, #captcha, .captcha, #captchaDiv, iframe[src*='antispiderShowVerify']")
-            or re.search(r"人机验证|访问过于频繁|请完成验证|请输入验证码|请滑动滑块|安全验证",
-                         re.sub(r"\s+", "", soup.get_text()))
-            or (soup.title and re.search(r"验证|登录", soup.title.get_text()))):
+    return soup
+
+
+def needs_verification(soup):
+    """检查可见验证面板和提示文字。"""
+    if soup.select_one(".verify-mask, #captcha, .captcha, #captchaDiv, iframe[src*='antispiderShowVerify']"):
+        return True
+    text = soup.get_text()
+    return bool(re.search(r"人机验证|访问过于频繁|请完成验证|请输入验证码|请滑动滑块|安全验证|9010.{0,80}验证码",
+                          re.sub(r"\s+", "", text)))
+
+
+def parse_questions(html):
+    """只收集可见题干和选项，图片按出现顺序编号。"""
+    soup = visible_page(html)
+    if needs_verification(soup) or (soup.title and re.search(r"验证|登录", soup.title.get_text())):
         raise PreviewError("需要登录、验证或访问受限，已停止。")
 
     for node in soup.find_all(True):
