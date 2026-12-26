@@ -614,6 +614,24 @@ def download_material(course: str, data_id: int, save_dir: str,
 # ---------------------------------------------------------------- 作业 / 课堂活动 / 考试 / 章节
 
 @mcp.tool()
+def get_homework_grades(course: str, clazzid: str = "", offset: int = 0, limit: int = 20) -> str:
+    """仅按用户要求查单课已公布的作业成绩。按候选作业分页，每页最多 30 份。
+    pageSummary 只统计当页可核实的作业，跨页须合计分子分母，不能当作课程总评。遇 stopped 立即停止。
+    """
+    from .grades import GradeError, overview
+    client = _client()
+    login_result = client.ensure_login()
+    if not login_result.ok:
+        return login_result.msg
+    try:
+        return json.dumps(overview(client, course, clazzid, offset, limit), ensure_ascii=False)
+    except GradeError as exc:
+        return str(exc)
+    except Exception:
+        return "读取作业成绩失败，请核对网络和登录状态。"
+
+
+@mcp.tool()
 def list_homework(course: str, clazzid: str = "") -> str:
     """查询某门课的作业列表（序号/作业名/提交状态/完成进度）。
     course 为课名关键词（如 "数字电路"），同名多班可加 clazzid。"""

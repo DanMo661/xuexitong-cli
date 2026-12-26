@@ -827,6 +827,43 @@ def _require_course(course: str, clazzid: str = "") -> bool:
     return True
 
 
+def cmd_hw_grades(a) -> int:
+    """查看单门课已公布的作业分数与本页得分率。"""
+    from .grades import GradeError, GradePaused, overview
+    if not _require_course(a.course, a.clazzid):
+        return 1
+    cli = _client()
+    _login_or_die(cli)
+    try:
+        result = overview(cli, a.course, a.clazzid, a.offset, a.limit)
+    except GradeError as exc:
+        _stderr(str(exc))
+        return 3 if isinstance(exc, GradePaused) else 1
+    except Exception:
+        _stderr("读取作业成绩失败，请核对网络和登录状态。")
+        return 1
+    if a.json:
+        _print_json(result)
+    else:
+        print(result["course"], result["note"])
+        for row in result["items"]:
+            score = "—" if row["score"] is None else f"{row['score']:g}"
+            full = "—" if row["fullScore"] is None else f"{row['fullScore']:g}"
+            rate = row.get("reason") or f"{row['ratePercent']:.2f}%"
+            print(f"{row['index']}. {row['title']}  {score}/{full}  {rate}")
+        info = result["pageSummary"]
+        if info["counted"]:
+            print(f"本页计入 {info['counted']} 份，合计 {info['score']:g}/{info['fullScore']:g}，"
+                  f"得分率 {info['ratePercent']:.2f}%")
+        else:
+            print("本页没有可计入的作业成绩。")
+        if result["stopped"]:
+            _stderr(result["stopped"])
+        if result["nextOffset"] is not None:
+            print(f"下一页请加 --offset {result['nextOffset']}")
+    return 3 if result["stopped"] else 0
+
+
 def cmd_hw_ls(a) -> int:
     if not _require_course(a.course, a.clazzid):
         return 1
@@ -1688,6 +1725,14 @@ def build_parser() -> argparse.ArgumentParser:
     policy.add_argument("--resume", action="store_true", help="本人确认验证或限流解除后继续上次查询")
     s.add_argument("--json", action="store_true", help="输出 JSON（脚本/agent 友好）")
     s.set_defaults(fn=cmd_hw)
+
+    s = sub.add_parser("hw-grades", help="单门课已公布的作业成绩和本页得分率")
+    s.add_argument("course", help="课名关键词")
+    s.add_argument("--clazzid", default="", help="同名课程的班号")
+    s.add_argument("--offset", type=int, default=0, help="跳过的候选作业数")
+    s.add_argument("--limit", type=int, default=20, help="本页最多查看份数（1 到 30）")
+    s.add_argument("--json", action="store_true", help="输出 JSON")
+    s.set_defaults(fn=cmd_hw_grades)
 
     s = sub.add_parser("hw-ls", help="单门课的作业列表")
     s.add_argument("course", help="课名关键词")

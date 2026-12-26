@@ -6,7 +6,7 @@
 
 全部接口均经真实账号实测验证（2026-09 ～ 2026-10）。
 
-## 工具列表（28 个）
+## MCP 工具列表
 
 | 工具 | 功能 | 关键参数 |
 |---|---|---|
@@ -25,6 +25,7 @@
 | `list_materials` | 课程资料区文件列表，支持文件夹逐层下钻 | `course`, `folder_data_id?`, `folder_enc?`, `clazzid?` |
 | `find_materials` | 资料区按关键词递归搜索（免一层层翻文件夹） | `course`, `keyword`, `max_depth?`, `clazzid?` |
 | `download_material` | 下载资料文件到本地 | `course`, `data_id`, `save_dir`, `filename?`, `clazzid?` |
+| `get_homework_grades` | 单门课已公布的作业分数与得分率 | `course`, `clazzid?`, `offset?`, `limit?` |
 | `list_homework` | 课程作业列表（序号/名称/提交状态/完成进度） | `course`, `clazzid?` |
 | `get_homework_detail` | 单份作业详情（题量/满分/作答起止时间/得分） | `course`, `index`, `clazzid?` |
 | `get_homework_questions` | 预览题干、选项和题图 | `course`, `index`, `title?`, `include_images?`, `clazzid?` |
@@ -171,6 +172,7 @@ xxt hw [--days 14]            # 待交作业截止看板（默认只看本学期
 xxt hw --refresh              # 本次重新核实作业列表和截止时间
 xxt hw --resume               # 仅在本人确认已完成验证或解除限流后使用
 xxt hw --course 数字信号        # 只看一门课的作业（课程范围下推收窄，省请求）
+xxt hw-grades 数字信号处理 --limit 10 --json   # 本页作业成绩与得分率
 xxt hw-ls 数字信号处理         # 单门课的作业列表（同名多班加 --clazzid 班号）
 xxt hw-info 数字信号处理 2     # 单份作业详情（题量/满分/作答起止/得分）
 xxt hw-questions 数字信号处理 2 --json  # 只看题干、选项及图片占位
@@ -229,6 +231,14 @@ MCP 先用 `list_term_courses`，按用户选择调用 `set_term_courses(indices
 - MCP 的 `get_homework_deadlines` 和 `get_progress_overview` 默认优先手选，未手选时沿用全部课程。传 `current_term_only=true` 优先手选，没有名单时按原本学期规则查询。显式传 `false` 可忽略手选和课表筛选。
 - `digest` 和 `get_daily_brief` 的作业部分也使用手选名单。手选不生成上课时间，不影响考试筛选。没有课表缓存时，手选模式下的简报不会自动拉取整学期课表。
 - 名单保存在数据目录的 `term_courses/` 下，按账号分文件，课程与班级编号以明文保存。另存课程顺序摘要用于核对序号。换学期后请重新设置或清空。
+
+## 单课作业成绩
+
+`xxt hw-grades 课名` 或 MCP 的 `get_homework_grades` 查询一门课。同名班级加 `--clazzid` 或 `clazzid`。只访问已批阅、已批改或已完成作业的只读详情。不查未交、待批阅或考试，不读取作答页，不保存成绩。
+
+每页默认 20 份，最多 30 份，按候选作业顺序从 0 偏移。若有 `nextOffset`，可把它传给下一次查询的 `--offset` 或 `offset`。遇到 `stopped` 请停止，不自动重试。动态页面的分数可能缺失。
+
+`pageSummary` 仅统计本页能核实实得分和满分的作业。零分计入，未公布、缺少满分、满分非正或超过满分的记录列明原因并排除。得分率按实得分合计除以满分合计计算，例如 8/10 和 18/20 合计为 26/30（86.67%）。跨页请先分别加总分子、分母。该结果不代表课程总评。
 
 ## 作业看板的增量缓存与验证暂停
 
@@ -358,7 +368,7 @@ base 页：姓名（`aria-label="账号：X"`）、学校（`#siteName` title）
 ```
 xuexitong_mcp/
 ├── client.py          # 接口层：会话 / 登录 / 重试 / 原子写盘 / 页面解析（返回结构化数据）
-├── server.py          # MCP 工具层：28 个工具
+├── server.py          # MCP 工具层
 ├── term.py            # 本账号手选名单与课程范围筛选
 ├── questions.py       # 题目预览、题图校验与读取
 ├── homework_scan.py   # 作业看板缓存、暂停与断点续查

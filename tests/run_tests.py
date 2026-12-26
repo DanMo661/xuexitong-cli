@@ -904,7 +904,7 @@ if __name__ == "__main__":
     # 独立测试文件一并串跑
     import subprocess
     here = os.path.dirname(os.path.abspath(__file__))
-    for extra in ("test_cli.py", "test_weekgrid.py", "test_questions.py", "test_term.py", "test_homework_scan.py"):
+    for extra in sorted(name for name in os.listdir(here) if name.startswith("test_") and name.endswith(".py")):
         r = subprocess.run([sys.executable, os.path.join(here, extra)])
         rc = rc or r.returncode
     sys.exit(rc)
