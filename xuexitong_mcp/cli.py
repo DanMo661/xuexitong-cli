@@ -905,7 +905,8 @@ def cmd_hw_questions(a) -> int:
     cli = _client()
     _login_or_die(cli)
     try:
-        result, images = preview(cli, a.course, a.index, a.title, bool(a.images), a.clazzid)
+        result, images = preview(cli, a.course, a.index, a.title, bool(a.images), a.clazzid,
+                                 attachment_ref=a.attachment, save_dir=a.save_dir)
     except PreviewError as exc:
         _stderr(str(exc))
         return 1
@@ -929,6 +930,10 @@ def cmd_hw_questions(a) -> int:
                 print("  ", option)
         for i, path in enumerate(result["files"], 1):
             print(f"[图{i}] {path}")
+        for item in result["attachments"]:
+            print(f"[第{item['question']}题附件] {item['name']}  {item.get('ref') or item['reason']}")
+        if "download" in result:
+            print("已保存", result["download"]["path"])
         for key in ("warning", "stopped"):
             if key in result:
                 _stderr(result[key])
@@ -1710,6 +1715,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--clazzid", default="", help="同名课程的班号")
     s.add_argument("--title", default="", help="核对原样作业标题")
     s.add_argument("--images", metavar="DIR", help="将题图保存到指定目录，默认只显示占位")
+    s.add_argument("--attachment", default="", metavar="REF", help="下载本题预览列出的一个教师附件，须核对 --title")
+    s.add_argument("--save-dir", default="", metavar="DIR", help="所选附件的保存目录")
     s.add_argument("--json", action="store_true", help="输出 JSON")
     s.set_defaults(fn=cmd_hw_questions)
 
