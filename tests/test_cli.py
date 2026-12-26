@@ -401,7 +401,12 @@ def test_mcp_current_term_only_guard_and_new_unlocked_tools():
     ]
     fake.download_pan_file.return_value = {"path": "/tmp/a.pdf", "size": 1024, "name": "a.pdf"}
 
-    with patch.object(server, "_client", return_value=fake), \
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory() as tmp, \
+         patch.dict(os.environ, {"XXT_ALLOW_DIRS": tmp}, clear=False), \
+         patch.object(server, "_client", return_value=fake), \
          patch.object(xxt, "_cached_schedule", return_value=None), \
          patch.object(server.term, "load", return_value=None):
         msg = server.get_homework_deadlines(current_term_only=True)
@@ -414,7 +419,7 @@ def test_mcp_current_term_only_guard_and_new_unlocked_tools():
 
         assert "明早实验课" in server.list_course_notices("数字信号")
         assert "采样定理" in server.list_wrong_questions("数字信号")
-        assert "/tmp/a.pdf" in server.download_pan_file("100", "/tmp")
+        assert "/tmp/a.pdf" in server.download_pan_file("100", str(Path(tmp).resolve()))
 
 
 if __name__ == "__main__":

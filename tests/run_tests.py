@@ -118,7 +118,7 @@ def test_download_material_preserves_existing_files():
 
     client = MagicMock()
     client.get.return_value.status_code = 302
-    client.get.return_value.headers = {"Location": "https://cdn.example.test/file"}
+    client.get.return_value.headers = {"Location": "https://d0.cldisk.com/file"}
     response = client.session.get.return_value.__enter__.return_value
     response.status_code = 200
     response.headers = {"Content-Disposition": 'attachment; filename="report_.pdf"'}
@@ -441,7 +441,7 @@ def test_download_material_cleans_partial_and_streams_non200():
     # 1) 流式写入中途抛错 → 删除半截文件
     client = MagicMock()
     client.get.return_value.status_code = 302
-    client.get.return_value.headers = {"Location": "https://cdn.example.test/file"}
+    client.get.return_value.headers = {"Location": "https://d0.cldisk.com/file"}
     resp = client.session.get.return_value.__enter__.return_value
     resp.status_code = 200
     resp.headers = {"Content-Disposition": 'attachment; filename="broken.bin"'}
@@ -462,7 +462,7 @@ def test_download_material_cleans_partial_and_streams_non200():
     # 2) 非 200 响应只读前 4KB 判反爬，不触碰 .text 属性
     client2 = MagicMock()
     client2.get.return_value.status_code = 302
-    client2.get.return_value.headers = {"Location": "https://cdn.example.test/file"}
+    client2.get.return_value.headers = {"Location": "https://d0.cldisk.com/file"}
     resp2 = MagicMock()
     resp2.status_code = 202
     resp2.encoding = "utf-8"
@@ -661,6 +661,224 @@ def test_cli_xxt_home_week_and_materials_download():
          redirect_stdout(buf):
         assert xcli.cmd_download(args) == 0
     assert dl_calls == [(11, "Lab1.pdf")], dl_calls
+
+
+def test_security_validate_https_url_and_cdn_cookie_isolation():
+    """安全回归：严格校验 HTTPS/公网 IP/域名；非超星 CDN 不携带主会话 cookie；多跳校验。"""
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from unittest.mock import MagicMock, patch
+    from xuexitong_mcp.client import ChaoxingClient, validate_https_url
+
+    assert validate_https_url("https://mooc1.chaoxing.com/mooc2/work/task?enc=1",
+                              allowed_domains=("chaoxing.com",))
+    assert validate_https_url("https://d0.cldisk.com/file")
+    for bad in (
+        "",
+        "http://d0.cldisk.com/file",
+        "file:///etc/passwd",
+        "https://user:pass@d0.cldisk.com/file",
+        "https://127.0.0.1/admin",
+        "https://169.254.169.254/latest/meta-data",
+        "https://[::1]/x",
+        "https://localhost/secret",
+        "https://d0.cldisk.com/a\nb",
+        "https://d0.cldisk.com\\@evil.com/x",
+    ):
+        try:
+            validate_https_url(bad)
+            raise AssertionError(f"应拒绝不安全 URL: {bad!r}")
+        except RuntimeError:
+            pass
+    try:
+        validate_https_url("https://evil.example.com/x", allowed_domains=("chaoxing.com",))
+        raise AssertionError("应拒绝非 chaoxing.com 域名")
+    except RuntimeError:
+        pass
+
+    course = {"clazzid": 1, "cpi": 2, "courseid": 3}
+    # 1) 跳转指向第三方 HTTPS 域 → 必须新建无 cookie 会话，不可调用 client.session.get
+    client = MagicMock()
+    client.get.return_value.status_code = 302
+    client.get.return_value.headers = {"Location": "https://cdn.example.test/file"}
+    fake_temp = MagicMock()
+    resp = fake_temp.get.return_value.__enter__.return_value
+    resp.status_code = 200
+    resp.headers = {"Content-Disposition": 'attachment; filename="ext.pdf"'}
+    resp.iter_content.return_value = [b"ok"]
+    with TemporaryDirectory() as folder, \
+         patch("xuexitong_mcp.client.requests.Session", return_value=fake_temp):
+        out = ChaoxingClient.download_material(client, course, 9, folder)
+        assert out["size"] == 2
+        client.session.get.assert_not_called()
+        fake_temp.get.assert_called_once()
+        assert fake_temp.get.call_args.kwargs["allow_redirects"] is False
+        fake_temp.close.assert_called_once()
+
+    # 2) 二次跳转降级到 http:// → 必须中止
+    client2 = MagicMock()
+    client2.get.return_value.status_code = 302
+    client2.get.return_value.headers = {"Location": "https://d0.cldisk.com/step1"}
+    hop1 = client2.session.get.return_value.__enter__.return_value
+    hop1.status_code = 302
+    hop1.headers = {"Location": "http://d0.cldisk.com/step2"}
+    with TemporaryDirectory() as folder:
+        try:
+            ChaoxingClient.download_material(client2, course, 9, folder)
+            raise AssertionError("二次跳转降级 HTTP 应报错")
+        except RuntimeError as e:
+            assert "HTTPS" in str(e)
+
+
+def test_security_download_pan_file_errors_and_redirect():
+    """安全回归：修复 _read_snippet AttributeError，拦截不安全跳转，并流式判 HTML 反爬。"""
+    from tempfile import TemporaryDirectory
+    from unittest.mock import MagicMock
+    from xuexitong_mcp.client import ChaoxingClient
+
+    listing = {"where": "根目录", "folder_id": "0", "puid": "1", "items": [
+        {"kind": "file", "id": "42", "name": "a.pdf", "filesize": 100, "puid": "1", "encrypted_id": "x"}
+    ]}
+    # 1) 非 200（403）→ 正常抛 HTTP 403，不再抛 AttributeError
+    cli = MagicMock()
+    cli.fetch_pan_files.return_value = listing
+    r403 = MagicMock()
+    r403.status_code = 403
+    r403.encoding = "utf-8"
+    r403.iter_content.return_value = [b"forbidden"]
+    cli.session.get.return_value = r403
+    with TemporaryDirectory() as folder:
+        try:
+            ChaoxingClient.download_pan_file(cli, "42", folder)
+            raise AssertionError("应抛 HTTP 403")
+        except RuntimeError as e:
+            assert "403" in str(e)
+        r403.close.assert_called()
+
+    # 2) 200 text/html 含验证码 → 识别 9010
+    rhtml = MagicMock()
+    rhtml.status_code = 200
+    rhtml.encoding = "utf-8"
+    rhtml.headers = {"Content-Type": "text/html; charset=utf-8"}
+    rhtml.iter_content.return_value = ["请输入验证码".encode("utf-8")]
+    cli.session.get.return_value = rhtml
+    with TemporaryDirectory() as folder:
+        try:
+            ChaoxingClient.download_pan_file(cli, "42", folder)
+            raise AssertionError("应识别 9010")
+        except RuntimeError as e:
+            assert "9010" in str(e)
+
+    # 3) 302 指向内网地址 → 拒绝
+    r302 = MagicMock()
+    r302.status_code = 302
+    r302.headers = {"Location": "https://127.0.0.1/internal"}
+    cli.session.get.return_value = r302
+    with TemporaryDirectory() as folder:
+        try:
+            ChaoxingClient.download_pan_file(cli, "42", folder)
+            raise AssertionError("应拒绝回环地址跳转")
+        except RuntimeError as e:
+            assert "IP" in str(e)
+
+
+def test_security_cookie_secure_flag_and_caches_and_escaping():
+    """安全回归：cookie 保留 secure 标记；登录清全部缓存；escape_ics 防 CRLF；文件名去 bidi。"""
+    import json as _json
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from unittest.mock import MagicMock
+    from xuexitong_mcp.client import ChaoxingClient
+
+    with TemporaryDirectory() as tmp:
+        cli = ChaoxingClient(config_dir=tmp)
+        cli.session.cookies.set("SID", "tok", domain="i.chaoxing.com", path="/", secure=True)
+        cli._save_cookies()
+        raw = _json.loads(Path(cli.cookie_file).read_text(encoding="utf-8"))
+        assert raw[0]["secure"] is True
+        cli2 = ChaoxingClient(config_dir=tmp)
+        loaded = list(cli2.session.cookies)
+        assert len(loaded) == 1 and loaded[0].secure is True
+
+    # login() 同时清空 _hw_cache 和 _sched_full_cache
+    cli3 = ChaoxingClient.__new__(ChaoxingClient)
+    cli3._explicit_phone = "13800138000"
+    cli3._explicit_password = "pw"
+    cli3._base_html = "old"
+    cli3._courses_cache = [{"name": "old"}]
+    cli3._courses_cache_at = 1e12
+    cli3._hw_cache = {("1", "2"): (1e12, {})}
+    cli3._sched_full_cache = {"lessons": []}
+    cli3._sched_full_cache_at = 1e12
+    cli3._login_checked_at = 0.0
+    cli3.timeout = 5.0
+    cli3._save_cookies = lambda: None
+    cli3.session = MagicMock()
+    cli3.session.post.return_value.json.return_value = {"status": True}
+    assert cli3.login().ok
+    assert cli3._hw_cache == {} and cli3._sched_full_cache is None
+
+    # escape_ics 处理 CR/CRLF，防行注入
+    esc = escape_ics("课名\r\nBEGIN:VEVENT\rEND")
+    assert "\r" not in esc and "\n" not in esc
+    assert esc == r"课名\nBEGIN:VEVENT\nEND"
+
+    # sanitize_filename 剥离 Unicode 双向覆盖符
+    assert "\u202e" not in sanitize_filename("report\u202efdp.exe")
+    assert sanitize_filename("report\u202efdp.exe") == "reportfdp.exe"
+
+    # fetch_homework_detail / homework_scan._course 校验 URL
+    from xuexitong_mcp import homework_scan
+    fake = MagicMock()
+    fake.fetch_homework.return_value = {"items": [
+        {"index": 1, "title": "bad", "status": "未提交", "url": "https://evil.example/steal"}
+    ]}
+    try:
+        ChaoxingClient.fetch_homework_detail(fake, {"courseid": "1", "clazzid": "2", "cpi": "3"}, 1)
+        raise AssertionError("应拒绝非 chaoxing.com 作业详情链接")
+    except RuntimeError:
+        pass
+    rec = {"items": []}
+    homework_scan._course(fake, {"courseid": "1", "clazzid": "2", "name": "高数"}, {}, False, rec)
+    assert len(rec["items"]) == 1 and rec["items"][0]["url"] == ""
+    fake.get.assert_not_called()
+
+
+def test_security_server_save_dir_ics_ext_and_fmt_redaction():
+    """安全回归：MCP save_dir 限制、.ics 扩展名、异常敏感参数脱敏与 bidi 清洗。"""
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from unittest.mock import MagicMock, patch
+    from xuexitong_mcp import server
+
+    with TemporaryDirectory() as tmp:
+        allowed = Path(tmp) / "ok"
+        allowed.mkdir()
+        outside = Path(tmp) / "outside"
+        outside.mkdir()
+        with patch.dict(os.environ, {"XXT_ALLOW_DIRS": str(allowed)}, clear=False):
+            assert server._validate_save_dir(str(allowed)) == allowed.resolve()
+            sub = allowed / "nested"
+            assert server._validate_save_dir(str(sub)) == sub.resolve()
+            for bad in ("relative/dir", str(outside), str(allowed / ".ssh"), str(allowed / "Startup")):
+                try:
+                    server._validate_save_dir(bad)
+                    raise AssertionError(f"应拒绝 save_dir: {bad}")
+                except ValueError:
+                    pass
+            # export_schedule_ics 拒绝非 .ics 扩展名
+            assert "参数错误" in server.export_schedule_ics(str(allowed), "evil.bat")
+            # download_material / download_pan_file 拒绝越界目录且先于登录
+            fake = MagicMock()
+            fake.ensure_login.side_effect = AssertionError("越界目录不应触发登录")
+            with patch.object(server, "_client", return_value=fake):
+                assert "参数错误" in server.download_material("高数", 1, str(outside))
+                assert "参数错误" in server.download_pan_file("1", str(outside))
+
+    # _fmt 脱敏敏感参数并剔除 bidi 字符
+    redacted = server._fmt(RuntimeError("GET https://mooc1.chaoxing.com/x?enc=SECRET123&cpi=999\u202e 失败"))
+    assert "SECRET123" not in redacted and "999" not in redacted and "\u202e" not in redacted
+    assert "enc=[已省略]" in redacted and "cpi=[已省略]" in redacted
 
 
 def run_all() -> int:

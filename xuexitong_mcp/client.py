@@ -11,7 +11,9 @@ MCP 工具层的可读文本输出见 server.py。
 from __future__ import annotations
 
 import base64
+import contextlib
 import html as html_mod
+import ipaddress
 import json
 import os
 import re
@@ -25,7 +27,7 @@ from typing import BinaryIO
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
-from urllib.parse import unquote
+from urllib.parse import unquote, urljoin, urlsplit
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from Crypto.Cipher import AES
 from Crypto.Util.Padding import pad, unpad
@@ -94,8 +96,9 @@ def strip_tags(text: str) -> str:
 
 def hidden_value(page_html: str, input_id: str) -> str:
     """提取页面里 <input type="hidden" id="X" value="Y"> 的 value。"""
-    m = re.search(r'id="%s"[^>]*value="([^"]*)"' % input_id, page_html) or \
-        re.search(r'value="([^"]*)"[^>]*id="%s"' % input_id, page_html)
+    esc = re.escape(str(input_id))
+    m = re.search(r'id="%s"[^>]*value="([^"]*)"' % esc, page_html) or \
+        re.search(r'value="([^"]*)"[^>]*id="%s"' % esc, page_html)
     return m.group(1) if m else ""
 
 
@@ -176,6 +179,47 @@ def _is_antispider_text(body: str) -> bool:
     return "9010" in t and "验证码" in t
 
 
+_CHAOXING_COOKIE_DOMAINS = ("chaoxing.com", "cldisk.com")
+_MAX_PAN_DOWNLOAD_BYTES = 500 * 1024 * 1024
+
+
+def _is_host_in_domains(host: str, domains: tuple[str, ...]) -> bool:
+    """判断主机名是否精确匹配或属于给定域名后缀。"""
+    norm = str(host or "").rstrip(".").lower()
+    if not norm:
+        return False
+    return any(norm == d or norm.endswith("." + d) for d in domains)
+
+
+def validate_https_url(url: str, *, allowed_domains: tuple[str, ...] | None = None,
+                       block_private_ips: bool = True) -> str:
+    """校验外部 URL：仅允许无凭据、无控制字符的 HTTPS 地址，并拦截内网/回环 IP 字面量。"""
+    raw = str(url or "")
+    if not raw or len(raw) > 8192 or re.search(r"[\s\\\x00-\x1f\x7f]", raw):
+        raise RuntimeError("拒绝访问不安全的 URL（格式异常）")
+    try:
+        u = urlsplit(raw)
+    except ValueError as e:
+        raise RuntimeError(f"拒绝访问不安全的 URL：{e}") from None
+    if u.scheme.lower() != "https" or not u.hostname:
+        raise RuntimeError("拒绝访问不安全的 URL（仅允许 HTTPS 协议）")
+    if u.username is not None or u.password is not None:
+        raise RuntimeError("拒绝访问不安全的 URL（禁止携带用户信息）")
+    host = u.hostname.rstrip(".").lower()
+    if allowed_domains is not None and not _is_host_in_domains(host, allowed_domains):
+        raise RuntimeError("拒绝访问非预期域名的 URL")
+    if block_private_ips:
+        if host == "localhost" or host.endswith(".localhost") or host.endswith(".local"):
+            raise RuntimeError("拒绝访问本地地址")
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            ip = None
+        if ip is not None and not ip.is_global:
+            raise RuntimeError("拒绝访问非公网 IP 地址")
+    return raw
+
+
 _WIN_RESERVED_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL"}
     | {f"COM{i}" for i in range(1, 10)}
@@ -184,8 +228,9 @@ _WIN_RESERVED_NAMES = frozenset(
 
 
 def atomic_write_json(path, data, *, indent: int | None = None,
-                      ensure_ascii: bool = False) -> None:
-    """安全原子写 JSON：自动建父目录 + 同目录临时文件 + os.replace。"""
+                      ensure_ascii: bool = False, private: bool = False) -> None:
+    """安全原子写 JSON：自动建父目录 + 同目录临时文件 + os.replace。
+    private=True 时在支持的系统上收紧文件权限为 0o600。"""
     target = os.fspath(path)
     parent = os.path.dirname(os.path.abspath(target))
     if parent:
@@ -201,6 +246,11 @@ def atomic_write_json(path, data, *, indent: int | None = None,
             f.flush()
             try:
                 os.fsync(f.fileno())
+            except OSError:
+                pass
+        if private:
+            try:
+                os.chmod(tmp_path, 0o600)
             except OSError:
                 pass
         os.replace(tmp_path, target)
@@ -239,8 +289,9 @@ def resolve_data_dir() -> Path:
 
 
 def sanitize_filename(name: str, fallback: str = "download.bin") -> str:
-    """把服务器给的文件名清理成安全的本地文件名（防路径穿越、非法字符与保留设备名）。"""
-    raw = str(name or "").strip(" .").replace("..", "_")
+    """把服务器给的文件名清理成安全的本地文件名（防路径穿越、双向覆盖符、非法字符与保留设备名）。"""
+    raw = re.sub(r"[\x7f-\x9f\u202a-\u202e\u2066-\u2069]", "", str(name or ""))
+    raw = raw.strip(" .").replace("..", "_")
     raw = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", raw)
     raw = " ".join(raw.split()).strip(" .")
     if not raw:
@@ -662,8 +713,9 @@ def is_homework_pending(status: str) -> bool:
 
 
 def escape_ics(text: str) -> str:
-    """RFC 5545 文本转义（反斜杠/分号/逗号/换行）。"""
-    return (str(text).replace("\\", "\\\\").replace(";", "\\;")
+    """RFC 5545 文本转义（反斜杠/分号/逗号/换行，防 CRLF 行注入）。"""
+    s = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    return (s.replace("\\", "\\\\").replace(";", "\\;")
             .replace(",", "\\,").replace("\n", "\\n"))
 
 
@@ -762,7 +814,7 @@ class ChaoxingClient:
         return s
 
     def _load_cookies(self, session: requests.Session) -> None:
-        """从本地加载 cookie：支持保留 domain/path 的列表格式，并向下兼容旧版扁平字典。"""
+        """从本地加载 cookie：支持保留 domain/path/secure 的列表格式，并向下兼容旧版扁平字典。"""
         if not os.path.exists(self.cookie_file):
             return
         try:
@@ -776,6 +828,7 @@ class ChaoxingClient:
                             "" if item.get("value") is None else str(item["value"]),
                             domain=str(item.get("domain") or ""),
                             path=str(item.get("path") or "/"),
+                            secure=bool(item.get("secure", False)),
                         )
             elif isinstance(raw, dict):
                 session.cookies.update(raw)
@@ -804,10 +857,11 @@ class ChaoxingClient:
         try:
             cookies = [
                 {"name": c.name, "value": c.value,
-                 "domain": c.domain or "", "path": c.path or "/"}
+                 "domain": c.domain or "", "path": c.path or "/",
+                 "secure": bool(c.secure)}
                 for c in self.session.cookies
             ]
-            atomic_write_json(self.cookie_file, cookies)
+            atomic_write_json(self.cookie_file, cookies, private=True)
         except Exception:
             pass
 
@@ -842,6 +896,9 @@ class ChaoxingClient:
             self._base_html = None
             self._courses_cache = None
             self._courses_cache_at = 0.0
+            self._hw_cache = {}
+            self._sched_full_cache = None
+            self._sched_full_cache_at = 0.0
             self._save_cookies()
             self._login_checked_at = time.time()
         return AuthResult(ok, msg)
@@ -1130,6 +1187,48 @@ class ChaoxingClient:
         # 校验通过返回非 9010 页；失败仍是同一个提示页（并换一张验证码）
         return not _is_antispider_text(r.text)
 
+    @contextlib.contextmanager
+    def _open_cdn_stream(self, url: str, headers: dict, max_redirects: int = 5):
+        """安全流式请求 CDN 下载地址：逐跳校验 HTTPS 与公网地址，仅对超星/cldisk 域携 cookie。"""
+        current = url
+        for hop in range(max_redirects + 1):
+            validate_https_url(current, block_private_ips=True)
+            if is_antispider_location(current):
+                raise RuntimeError(
+                    "触发学习通反爬拦截（9010）：下载操作被要求人机验证。"
+                    "解除方式：调用 fetch_antispider_captcha 取验证码图片，"
+                    "人工识读后 submit_antispider_captcha(四位码)，再重试下载")
+            host = urlsplit(current).hostname or ""
+            is_cx = _is_host_in_domains(host, _CHAOXING_COOKIE_DOMAINS)
+            temp_session = None if is_cx else requests.Session()
+            try:
+                req_headers = dict(headers)
+                if temp_session is not None:
+                    req_headers.setdefault("User-Agent", UA)
+                sender = self.session if is_cx else temp_session
+                cm = sender.get(current, headers=req_headers, allow_redirects=False,
+                                stream=True, timeout=DOWNLOAD_TIMEOUT)
+                with cm as resp:
+                    if resp.status_code in (301, 302, 303, 307, 308):
+                        loc = resp.headers.get("Location", "")
+                        if not loc:
+                            raise RuntimeError("下载跳转地址为空")
+                        next_url = urljoin(current, loc)
+                        if is_antispider_location(next_url):
+                            raise RuntimeError(
+                                "触发学习通反爬拦截（9010）：下载操作被要求人机验证。"
+                                "解除方式：调用 fetch_antispider_captcha 取验证码图片，"
+                                "人工识读后 submit_antispider_captcha(四位码)，再重试下载")
+                        if hop >= max_redirects:
+                            raise RuntimeError("下载重定向次数过多")
+                        current = next_url
+                        continue
+                    yield resp
+                    return
+            finally:
+                if temp_session is not None:
+                    temp_session.close()
+
     def download_material(self, c: dict, data_id: int, save_dir: str,
                           filename: str = "") -> dict:
         """流式下载资料文件，返回 {path, size}。
@@ -1147,18 +1246,22 @@ class ChaoxingClient:
         cdn = r.headers.get("Location")
         if not cdn:
             raise RuntimeError("下载接口未返回 CDN 地址")
+        cdn = urljoin(URL_DOWNLOAD, cdn)
         if is_antispider_location(cdn):
             raise RuntimeError(
                 "触发学习通反爬拦截（9010）：下载操作被要求人机验证。"
                 "解除方式：调用 fetch_antispider_captcha 取验证码图片，"
                 "人工识读后 submit_antispider_captcha(四位码)，再重试下载")
+        validate_https_url(cdn, block_private_ips=True)
         os.makedirs(save_dir, exist_ok=True)
         cd = ""
         total = 0
+        last_status = 0
         import time as _t
         for attempt in (1, 2):   # CDN 偶发 202（限流）——歇一下重试一次
-            with self.session.get(cdn, headers={"Referer": "https://pan-yz.chaoxing.com/"},
-                                  stream=True, timeout=DOWNLOAD_TIMEOUT) as r2:
+            with ChaoxingClient._open_cdn_stream(
+                    self, cdn, {"Referer": "https://pan-yz.chaoxing.com/"}) as r2:
+                last_status = r2.status_code
                 if r2.status_code == 200:
                     cd = r2.headers.get("Content-Disposition", "")
                     fname = filename or parse_cd_filename(cd) or f"{data_id}.bin"
@@ -1184,7 +1287,7 @@ class ChaoxingClient:
                         "人工识读后 submit_antispider_captcha(四位码)，再重试下载")
             if attempt == 1:
                 _t.sleep(1.5)
-        raise RuntimeError(f"CDN 下载失败: HTTP {r2.status_code}（连试两次；"
+        raise RuntimeError(f"CDN 下载失败: HTTP {last_status}（连试两次；"
                            f"可能被限流，稍后再试）")
 
     def fetch_homework(self, c: dict, refresh: bool = False) -> dict:
@@ -1241,9 +1344,10 @@ class ChaoxingClient:
         if not 1 <= index <= len(items):
             raise IndexError(f"作业序号越界：该课程共 {len(items)} 份作业")
         item = items[index - 1]
-        if not item["url"].startswith("http"):
+        if not item["url"]:
             raise RuntimeError("该作业无详情链接（可能未开放）")
-        detail = parse_homework_detail(self.get(item["url"]).text)
+        safe_url = validate_https_url(item["url"], allowed_domains=("chaoxing.com",))
+        detail = parse_homework_detail(self.get(safe_url).text)
         detail["index"] = index
         detail["status"] = item["status"]
         if not detail.get("title"):
@@ -1564,30 +1668,15 @@ class ChaoxingClient:
             "encryptedId": hit.get("encrypted_id") or "",
             "auditRecordIdEnc": "",
         }
-        r = self.session.get(
-            URL_PAN_DOWNLOAD, params=params,
-            headers={"Referer": URL_PAN_INDEX},
-            allow_redirects=False, stream=True, timeout=DOWNLOAD_TIMEOUT)
-        if r.status_code in (301, 302, 303, 307):
-            loc = r.headers.get("Location", "")
-            r.close()
-            if is_antispider_location(loc):
-                raise RuntimeError(
-                    "触发学习通 9010 反爬拦截（人机验证），请先在浏览器完成验证或稍后重试")
-            if not loc:
-                raise RuntimeError("云盘下载跳转地址为空")
-            r = self.session.get(
-                loc, headers={"Referer": URL_PAN_INDEX},
-                stream=True, timeout=DOWNLOAD_TIMEOUT)
-        try:
+        def _consume_pan_response(r):
             if r.status_code != 200:
-                snippet = self._read_snippet(r)
+                snippet = _read_preview_text(r, 4096)
                 if "antispider" in snippet.lower() or "验证码" in snippet:
                     raise RuntimeError("触发学习通 9010 反爬拦截（人机验证）")
                 raise RuntimeError(f"云盘下载失败 HTTP {r.status_code}")
             ct = (r.headers.get("Content-Type") or "").lower()
             if "text/html" in ct:
-                snippet = self._read_snippet(r)
+                snippet = _read_preview_text(r, 4096)
                 if "antispider" in snippet.lower() or "验证码" in snippet:
                     raise RuntimeError("触发学习通 9010 反爬拦截（人机验证）")
                 raise RuntimeError("云盘下载返回了网页而非文件（可能需客户端或已失效）")
@@ -1600,9 +1689,11 @@ class ChaoxingClient:
                     written_path = f.name
                     for chunk in r.iter_content(chunk_size=65536):
                         if chunk:
-                            f.write(chunk)
                             size += len(chunk)
-            except Exception:
+                            if size > _MAX_PAN_DOWNLOAD_BYTES:
+                                raise RuntimeError("云盘文件实际大小超过 500MB，已中止下载")
+                            f.write(chunk)
+            except BaseException:
                 if written_path:
                     try:
                         os.remove(written_path)
@@ -1610,5 +1701,24 @@ class ChaoxingClient:
                         pass
                 raise
             return {"path": written_path, "size": size, "name": os.path.basename(written_path)}
+
+        r0 = self.session.get(
+            URL_PAN_DOWNLOAD, params=params,
+            headers={"Referer": URL_PAN_INDEX},
+            allow_redirects=False, stream=True, timeout=DOWNLOAD_TIMEOUT)
+        try:
+            if r0.status_code in (301, 302, 303, 307, 308):
+                loc = r0.headers.get("Location", "")
+                if not loc:
+                    raise RuntimeError("云盘下载跳转地址为空")
+                target = urljoin(URL_PAN_DOWNLOAD, loc)
+                if is_antispider_location(target):
+                    raise RuntimeError(
+                        "触发学习通 9010 反爬拦截（人机验证），请先在浏览器完成验证或稍后重试")
+                r0.close()
+                with ChaoxingClient._open_cdn_stream(
+                        self, target, {"Referer": URL_PAN_INDEX}) as r:
+                    return _consume_pan_response(r)
+            return _consume_pan_response(r0)
         finally:
-            r.close()
+            r0.close()
