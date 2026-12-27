@@ -1290,6 +1290,28 @@ class ChaoxingClient:
         raise RuntimeError(f"CDN 下载失败: HTTP {last_status}（连试两次；"
                            f"可能被限流，稍后再试）")
 
+    @staticmethod
+    def _parse_worklist_page(
+        html: str,
+    ) -> tuple[tuple[int, int] | None, list[tuple[str, str, str]], int]:
+        """解析单页作业列表：返回 (progress, 作业条目, 总页数)，自动过滤互评入口。"""
+        m_prog = re.search(r"<span>(\d+)/(\d+)</span>\s*</div>\s*</div>", html)
+        progress = (int(m_prog.group(1)), int(m_prog.group(2))) if m_prog else None
+        raw_items = re.findall(
+            r'<li onclick="goTask\(this\);" data="([^"]+)"[\s\S]*?'
+            r'<p class="overHidden2 fl">([^<]+)</p>[\s\S]*?<p class="status fl">([^<]*)</p>',
+            html,
+        )
+        # 开启互评的课程会为每份作业额外插入 /work/eval-list 入口，不计入作业总数
+        items = [
+            (unquote(u), t.strip(), s.strip())
+            for u, t, s in raw_items
+            if "/work/eval-list" not in unquote(u)
+        ]
+        m_page = re.search(r"\bpageNum\s*:\s*(\d+)", html)
+        total_pages = max(1, int(m_page.group(1))) if m_page else 1
+        return progress, items, total_pages
+
     def fetch_homework(self, c: dict, refresh: bool = False) -> dict:
         """作业列表：{progress: (done,total)|None,
         items: [{index, title, status, url}]}，url 供 fetch_homework_detail 使用。
@@ -1311,24 +1333,26 @@ class ChaoxingClient:
                 "课程页未生成作业签名（workEnc），可能未开放作业功能；"
                 "同名多班时可加 --clazzid 指定另一班（CLI），"
                 "或换更完整的课名重试")
-        r = self.get(URL_WORKLIST, params={
+        base_params = {
             "courseId": c["courseid"], "classId": c["clazzid"], "cpi": c["cpi"],
             "ut": "s", "openc": openc, "enc": work_enc,
-            "t": int(time.time() * 1000), "stuenc": page_enc, "isdisplaytable": 2})
-        html = r.text
+            "t": int(time.time() * 1000), "stuenc": page_enc, "isdisplaytable": 2}
+        html = self.get(URL_WORKLIST, params=base_params).text
         if "没有此页面访问权限" in html:
             raise RuntimeError("作业页签名校验失败（动态 enc），请稍后重试")
-        m_prog = re.search(r"<span>(\d+)/(\d+)</span>\s*</div>\s*</div>", html)
-        items = re.findall(
-            r'<li onclick="goTask\(this\);" data="([^"]+)"[\s\S]*?'
-            r'<p class="overHidden2 fl">([^<]+)</p>[\s\S]*?<p class="status fl">([^<]*)</p>', html)
-        if (m_prog and len(items) != int(m_prog[2])) or (
-                not items and not m_prog and not re.search(r"暂无(?:相关|任何)?作业|没有作业", strip_tags(html))):
+        progress, items, total_pages = self._parse_worklist_page(html)
+        for page_num in range(2, min(total_pages, 50) + 1):
+            p_html = self.get(URL_WORKLIST, params={**base_params, "pageNum": page_num}).text
+            if "没有此页面访问权限" in p_html:
+                raise RuntimeError("作业页签名校验失败（动态 enc），请稍后重试")
+            _, p_items, _ = self._parse_worklist_page(p_html)
+            items.extend(p_items)
+        if (progress and len(items) != progress[1]) or (
+                not items and not progress and not re.search(r"暂无(?:相关|任何)?作业|没有作业", strip_tags(html))):
             raise RuntimeError("无法核实完整作业列表。")
         result = {
-            "progress": (int(m_prog.group(1)), int(m_prog.group(2))) if m_prog else None,
-            "items": [{"index": i + 1, "title": t.strip(), "status": s.strip(),
-                       "url": unquote(u)}
+            "progress": progress,
+            "items": [{"index": i + 1, "title": t, "status": s, "url": u}
                       for i, (u, t, s) in enumerate(items)],
         }
         self._hw_cache[key] = (now, result)
