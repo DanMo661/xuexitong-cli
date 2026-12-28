@@ -380,6 +380,8 @@ xuexitong_mcp/
 ├── server.py          # MCP 工具层
 ├── schedule.py        # 课表缓存与日程计算公共层（CLI 与 MCP 共用）
 ├── overview.py        # 跨课程查询、范围筛选、状态快照与简报聚合公共层
+├── safety.py          # 输出净化、敏感参数脱敏、写入目录边界校验与原子落盘
+├── render.py          # CLI 终端样式、宽度对齐、JSON 输出与纯函数渲染层
 ├── term.py            # 本账号手选名单与课程范围筛选
 ├── questions.py       # 题目预览、题图校验与读取
 ├── attachments.py     # 教师作业附件识别与安全下载

@@ -35,131 +35,27 @@ NO_COLOR/FORCE_COLOR 控制颜色；退出码 0 成功 / 1 一般错 / 2 未登�
 from __future__ import annotations
 
 import argparse
-import ctypes
 import datetime as dt
-import json
 import os
-import re
 import sys
-import unicodedata
 from pathlib import Path
 
-from . import overview, schedule, term
+from . import overview, render, schedule, term
 
-# ---------------------------------------------------------------- 终端基础
-
-_RESET = "\033[0m"
-_ANSI_RE = re.compile(r"\033\[[0-9;]*m")
-# 深浅终端双高对比语义色（避免标准 ANSI 33 在浅底终端惨黄难辨）
-_CODES = {
-    "red": "31",
-    "green": "32",
-    "yellow": "38;5;166",
-    "amber": "38;5;166",
-    "blue": "34",
-    "magenta": "35",
-    "cyan": "38;5;31",
-    "gray": "90",
-    "bold": "1",
-    "dim": "2",
-}
-
-
-def _c(text, *styles):
-    if not _COLOR:
-        return str(text)
-    codes = [_CODES[s] for s in styles if s and s in _CODES]
-    if not codes:
-        return str(text)
-    return "".join(f"\033[{code}m" for code in codes) + str(text) + _RESET
-
-
-def _char_width(ch: str) -> int:
-    if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me", "Cf"):
-        return 0
-    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
-
-
-def _w(s: str) -> int:
-    """显示宽度（剥离 ANSI 色码，东亚宽字符 2 / 组合字符 0 / 其他 1）。"""
-    plain = _ANSI_RE.sub("", str(s))
-    return sum(_char_width(ch) for ch in plain)
-
-
-def _clip(s: str, width: int) -> str:
-    """按显示宽度截断加省略号，超长课名别把表格顶穿。"""
-    s = str(s)
-    if _w(s) <= width:
-        return s
-    out, used = [], 0
-    limit = max(0, width - 2)
-    for ch in s:
-        cw = _char_width(ch)
-        if used + cw > limit:
-            break
-        out.append(ch)
-        used += cw
-    return "".join(out) + "…"
-
-
-def _pad(s: str, width: int, right: bool = True) -> str:
-    gap = max(0, width - _w(s))
-    return s + " " * gap if right else " " * gap + s
-
-
-def _row(cells, widths):
-    return "  ".join(_pad(c, w) for c, w in zip(cells, widths)).rstrip()
-
-
-def _progress_bar(done: int, total: int, width: int = 16,
-                  fill_style: str = "green") -> str:
-    """精致细进度条（━ 已完成 / ─ 未完成）。"""
-    ratio = max(0.0, min(1.0, done / max(total, 1)))
-    filled = round(ratio * width)
-    return _c("━" * filled, fill_style) + _c("─" * (width - filled), "gray")
-
-
-_COLOR = sys.stdout.isatty()
-
-
-def _setup_console() -> None:
-    global _COLOR
-    try:  # Windows 控制台开 ANSI；GBK 控制台换 UTF-8 输出防炸
-        kernel32 = ctypes.windll.kernel32
-        h = kernel32.GetStdHandle(-11)
-        mode = ctypes.c_uint32()
-        if kernel32.GetConsoleMode(h, ctypes.byref(mode)):
-            kernel32.SetConsoleMode(h, mode.value | 0x0004)
-    except Exception:
-        pass
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
-    # 颜色开关：NO_COLOR/FORCE_COLOR 标准环境变量（https://no-color.org）
-    import os
-    if os.environ.get("NO_COLOR"):
-        _COLOR = False
-    elif os.environ.get("FORCE_COLOR"):
-        _COLOR = True
-
-
-# ---------------------------------------------------------------- 公共数据
+# ---------------------------------------------------------------- 公共辅助
 
 def _client():
     from .client import ChaoxingClient
     return ChaoxingClient()
 
 
-def _data_dir() -> Path:
-    """统一数据目录，委托 schedule.data_dir。"""
-    return schedule.data_dir()
+def _stderr(msg) -> None:
+    render.stderr(msg)
 
 
 def _login_or_die(cli) -> None:
     r = cli.ensure_login()
     if not r.ok:
-        # 服务端文案带"请调用 login 工具"——那是 MCP 的话术，CLI 用户没有
         msg = str(r.msg).replace("（请调用 login 工具或检查 config.json）",
                                  "").replace("（）", "")
         _stderr(f"登录失败：{msg}".rstrip("：: "))
@@ -169,50 +65,36 @@ def _login_or_die(cli) -> None:
         raise SystemExit(2)
 
 
-def _cached_schedule(max_age_h: float | None = None,
-                     path: Path | None = None) -> dict | None:
-    return schedule.cached_schedule(max_age_h=max_age_h, path=path)
-
-
-def _term_schedule(cli) -> dict:
-    return schedule.term_schedule(cli)
-
-
 def _load_schedule() -> dict:
     """优先读取本地课表缓存，未命中时再登录并拉取全学期课表。"""
-    sc = _cached_schedule()
+    sc = schedule.cached_schedule()
     if sc is None:
         cli = _client()
         _login_or_die(cli)
-        sc = _term_schedule(cli)
+        sc = schedule.term_schedule(cli)
     return sc
 
 
-def _active_names(sc: dict) -> set[str]:
-    return schedule.active_names(sc)
+def _require_course(course: str, clazzid: str = "") -> bool:
+    """纯参数校验：课程关键词与班号不能同时为空，错参数不触发网络请求。"""
+    if not (course or "").strip() and not (clazzid or "").strip():
+        _stderr("请提供课程名关键词（或指定 --clazzid）")
+        return False
+    return True
 
 
-def _stderr(msg) -> None:
-    print(_c(msg, "red"), file=sys.stderr)
-
-
-def _term_start(sc: dict):
-    return schedule.term_start(sc)
-
-
-def _current_week(sc: dict, today: dt.date) -> int:
-    return schedule.current_week(sc, today)
-
-
-# ---------------------------------------------------------------- JSON 输出
-
-def _jdt(d) -> str | None:
-    """datetime → "YYYY-MM-DD HH:MM"（None 透传），--json 统一时间格式。"""
-    return f"{d:%Y-%m-%d %H:%M}" if d else None
-
-
-def _print_json(items) -> None:
-    print(json.dumps(items, ensure_ascii=False, indent=2))
+def _resolve_course(course: str, clazzid: str = ""):
+    """校验参数、登录后按关键词与班号定位课程，未找到时输出提示并返回 None。"""
+    if not _require_course(course, clazzid):
+        return None
+    cli = _client()
+    _login_or_die(cli)
+    c = cli.find_course(course, clazzid)
+    if not c:
+        hint = f"（--clazzid {clazzid} 也不匹配）" if clazzid else ""
+        _stderr(f"未找到包含「{course}」的课程{hint}")
+        return None
+    return cli, c
 
 
 # ---------------------------------------------------------------- 命令
@@ -224,7 +106,7 @@ def cmd_login(a) -> int:
         r = cli.login(a.phone or None, a.password or None)
     except Exception as e:
         if a.json:
-            _print_json({"ok": False, "msg": str(e)})
+            render.print_json({"ok": False, "msg": str(e)})
             return 2
         _stderr(f"登录失败：{e}")
         return 2
@@ -235,11 +117,11 @@ def cmd_login(a) -> int:
         except Exception:
             pass
     if a.json:
-        _print_json({"ok": bool(r.ok), "msg": r.msg, "name": name or None})
+        render.print_json({"ok": bool(r.ok), "msg": r.msg, "name": name or None})
         return 0 if r.ok else 2
     if r.ok:
         who = f"（{name}）" if name else ""
-        print(_c(f"登录成功{who}：{r.msg}", "green"))
+        print(render.c(f"登录成功{who}：{r.msg}", "green"))
         return 0
     _stderr(f"登录失败：{r.msg}")
     return 2
@@ -255,13 +137,13 @@ def cmd_refresh(a) -> int:
     if not (sc.get("lessons") or []):
         msg = "服务端返回空课表，为保护已有本地缓存未覆写 store.json"
         if a.json:
-            _print_json({"ok": False, "msg": msg, "lessons": 0})
+            render.print_json({"ok": False, "msg": msg, "lessons": 0})
             return 1
         _stderr(msg)
         return 1
     store = schedule.save_schedule_cache(sc)
-    week = _current_week(sc, dt.date.today())
-    ts = _term_start(sc)
+    week = schedule.current_week(sc, dt.date.today())
+    ts = schedule.term_start(sc)
     info = {
         "ok": True,
         "saved_at": sc["saved_at"],
@@ -271,10 +153,10 @@ def cmd_refresh(a) -> int:
         "store": str(store),
     }
     if a.json:
-        _print_json(info)
+        render.print_json(info)
         return 0
-    print(_c("课表缓存已刷新 ✓", "green"),
-          _c(f"{info['lessons']} 节课 · 第 {week} 周 · {store}", "dim"))
+    print(render.c("课表缓存已刷新 ✓", "green"),
+          render.c(f"{info['lessons']} 节课 · 第 {week} 周 · {store}", "dim"))
     return 0
 
 
@@ -283,20 +165,20 @@ def cmd_whoami(a) -> int:
     _login_or_die(cli)
     p = cli.fetch_profile()
     if a.json:
-        _print_json({"name": p.get("name"), "studentId": p.get("studentId") or "",
-                     "school": p.get("school"), "uid": p.get("uid"),
-                     "fid": p.get("fid"), "schoolYear": p.get("schoolYear"),
-                     "semester": p.get("semester")})
+        render.print_json({"name": p.get("name"), "studentId": p.get("studentId") or "",
+                           "school": p.get("school"), "uid": p.get("uid"),
+                           "fid": p.get("fid"), "schoolYear": p.get("schoolYear"),
+                           "semester": p.get("semester")})
         return 0
-    print(_row(["姓名", p.get("name", "?")], [8, 40]))
+    print(render.row(["姓名", p.get("name", "?")], [8, 40]))
     if p.get("studentId"):
-        print(_row(["学号", p.get("studentId")], [8, 40]))
-    print(_row(["学校", p.get("school", "?")], [8, 40]))
-    print(_row(["uid", p.get("uid", "?")], [8, 40]))
+        print(render.row(["学号", p.get("studentId")], [8, 40]))
+    print(render.row(["学校", p.get("school", "?")], [8, 40]))
+    print(render.row(["uid", p.get("uid", "?")], [8, 40]))
     if p.get("fid"):
-        print(_row(["fid", p.get("fid")], [8, 40]))
+        print(render.row(["fid", p.get("fid")], [8, 40]))
     if p.get("schoolYear"):
-        print(_row(["学期", f"{p['schoolYear']} 第 {p.get('semester', '?')} 学期"], [8, 40]))
+        print(render.row(["学期", f"{p['schoolYear']} 第 {p.get('semester', '?')} 学期"], [8, 40]))
     return 0
 
 
@@ -311,39 +193,10 @@ def cmd_status(a) -> int:
             p = cli.fetch_profile()
             info["name"] = p.get("name")
     if a.json:
-        _print_json(info)
+        render.print_json(info)
         return 0
-    root = info["root"]
-    xxt_home = info["xxt_home"] or ""
-    env_cred = info["env_credentials"]
-    cfg_path = info["config_path"]
-    print(_c("xuexitong-cli 状态", "bold"))
-    dir_s = f"{root}" + (_c("  [XXT_HOME]", "cyan") if xxt_home else "")
-    print(_row(["数据目录", dir_s], [18, 56]))
-    if env_cred and info["config"]:
-        cred_s = _c("环境变量 + config.json ✓", "green")
-    elif env_cred:
-        cred_s = _c("环境变量 CHAOXING_PHONE/PASSWORD ✓", "green")
-    elif info["config"]:
-        cred_s = _c(f"已配置 ✓ ({cfg_path})", "green")
-    else:
-        cred_s = _c(f"缺失（未设环境变量，且无 {cfg_path}）", "yellow")
-    print(_row(["登录凭据", cred_s], [18, 56]))
-    ck_s = _c("无（首次登录会生成）", "dim")
-    if info.get("cookies"):
-        ck_s = f"存在（{info.get('cookies_age_h', '?')} 小时前保存）"
-    print(_row(["会话 cookies", ck_s], [18, 56]))
-    if "lessons" in info:
-        print(_row(["课表缓存", f"{info.get('lessons', 0)} 节课，存于 {info.get('schedule_cache')}"], [18, 56]))
-        print(_row(["当前教学周", f"第 {info.get('week', '?')} 周（学期始 {info.get('term_start')}）"], [18, 56]))
-    else:
-        print(_row(["课表缓存", "无（跑一次 today/week 自动建立）"], [18, 56]))
-    if "login_ok" in info:
-        probe_s = (_c("OK：" + str(info.get("name")), "green")
-                   if info["login_ok"] else _c("失败", "red"))
-        print(_row(["登录探测", probe_s], [18, 56]))
-    else:
-        print(_c("  （--probe 可真探测登录态，默认零网络）", "dim"))
+    for line in render.status_lines(info):
+        print(line)
     return 0
 
 
@@ -353,7 +206,7 @@ def cmd_term(a) -> int:
     _login_or_die(cli)
     result = term.manage(cli, a.action, getattr(a, "indices", None))
     if a.json:
-        _print_json(result)
+        render.print_json(result)
     elif a.action == "clear":
         print(result["message"])
     else:
@@ -369,135 +222,59 @@ def cmd_term(a) -> int:
 def cmd_courses(a) -> int:
     cli = _client()
     _login_or_die(cli)
-    sc = _cached_schedule()
+    sc = schedule.cached_schedule()
     manual = term.load(cli)
-    names = _active_names(sc) if sc is not None else set()
+    names = schedule.active_names(sc) if sc is not None else set()
     rows = cli.fetch_courses()
 
     def active(c):
         return term.key(c) in manual.keys if manual else c["name"] in names
 
     if a.json:
-        _print_json([
+        render.print_json([
             {"name": c["name"], "teacher": c.get("teacher") or "",
              "courseid": c["courseid"], "clazzid": c["clazzid"],
              "active": active(c)}
             for c in rows])
         return 0
-    active_cnt = sum(1 for c in rows if active(c))
-    hint = f"本学期 {active_cnt} 门，★=课表内" if sc is not None else "无课表缓存，运行 xxt refresh 可标出本学期 ★"
-    if manual:
-        hint = f"本学期 {active_cnt} 门，★=手选"
-    print(_c(f"共 {len(rows)} 门课（{hint}）", "dim"))
-    has_teacher = any(c.get("teacher") for c in rows)
-    header = f"  {_pad('课程', 34)}"
-    if has_teacher:
-        header += _pad("任课老师", 16)
-    header += " courseid/clazzid"
-    print(_c(header, "bold"))
-    print(_c("─" * (69 if has_teacher else 53), "dim"))
-    for c in rows:
-        star = active(c)
-        tag = _c("★", "green") if star else " "
-        line = f"{tag} {_pad(_clip(c['name'], 32), 34)}"
-        if has_teacher:
-            line += _pad(_clip(c.get("teacher") or "", 16), 16)
-        # 固定空格分隔：teacher 恰好填满 16 宽时 _pad 补 0 空格会与 ID 粘连
-        line += " " + _c(f"{c['courseid']}/{c['clazzid']}", "dim")
+    for line in render.courses_lines(rows, active, is_manual=bool(manual), has_schedule=sc is not None):
         print(line)
     return 0
-
-
-def _lesson_times(sc: dict):
-    return schedule.lesson_times(sc)
-
-
-def _day_rows(lessons, times, monday: dt.date):
-    return schedule.day_rows(lessons, times, monday)
 
 
 def cmd_today(a) -> int:
     sc = _load_schedule()
     today = dt.date.today()
-    week = _current_week(sc, today)
-    rows = _today_rows(sc)
+    week = schedule.current_week(sc, today)
+    rows = schedule.today_rows(sc)
+    now = dt.datetime.now()
     if a.json:
-        now = dt.datetime.now()
-        _print_json([
-            {"start": _jdt(s), "end": _jdt(e), "name": name,
+        render.print_json([
+            {"start": render.jdt(s), "end": render.jdt(e), "name": name,
              "location": loc, "teacher": tea,
              "state": schedule.lesson_state(s, e, now)}
             for _, s, e, name, loc, tea in rows])
         return 0
-    wd = "一二三四五六日"[today.weekday()]
-    now = dt.datetime.now()
-    done_cnt = sum(1 for _, s, e, *_ in rows if e < now)
-    left_cnt = len(rows) - done_cnt
-    summary = (f" · 共 {len(rows)} 节（已结束 {done_cnt} · 剩余 {left_cnt}）"
-               if rows else "")
-    print(_c(f"{today:%Y-%m-%d} 周{wd}", "bold"),
-          _c(f"第 {week} 教学周", "cyan") + _c(summary, "dim"))
-    if not rows:
-        print(_c("今天没有课 ✓", "green"))
-        return 0
-    widths = [11, 30, 18, 10]
-    print(_c(_row(["时间", "课程", "教室", "老师"], widths) + "  状态", "dim"))
-    print(_c("─" * 82, "dim"))
-    for _, s, e, name, loc, tea in rows:
-        if s <= now <= e:
-            span = max(1.0, (e - s).total_seconds())
-            pct = int(max(0, min(100, (now - s).total_seconds() / span * 100)))
-            state = (_c("进行中", "green") + " "
-                     + _progress_bar(pct, 100, width=8, fill_style="green")
-                     + _c(f" {pct}%", "dim"))
-        elif e < now:
-            state = _c("已结束", "gray")
-        else:
-            state = _c("未开始", "dim")
-        print(_row([f"{s:%H:%M}-{e:%H:%M}", _clip(name, 28),
-                    _clip(loc, 16), _clip(tea, 10)], widths) + "  " + state)
+    for line in render.today_lines(rows, today, week, now):
+        print(line)
     return 0
-
-
-def _today_rows(sc: dict):
-    return schedule.today_rows(sc)
-
-
-def _fmt_countdown(minutes: int) -> str:
-    return schedule.fmt_countdown(minutes)
-
-
-def _next_lesson(sc: dict, now: dt.datetime, horizon_days: int = 14):
-    return schedule.next_lesson(sc, now, horizon_days=horizon_days)
 
 
 def cmd_next(a) -> int:
     sc = _load_schedule()
     now = dt.datetime.now()
-    hit = _next_lesson(sc, now)
+    hit = schedule.next_lesson(sc, now)
     if a.json:
         if not hit:
-            _print_json(None)
+            render.print_json(None)
             return 0
         off, s, e, name, loc, tea = hit
-        _print_json({"name": name, "start": _jdt(s), "end": _jdt(e),
-                     "location": loc, "teacher": tea, "daysAhead": off,
-                     "minutesLeft": int((s - now).total_seconds() // 60)})
+        render.print_json({"name": name, "start": render.jdt(s), "end": render.jdt(e),
+                           "location": loc, "teacher": tea, "daysAhead": off,
+                           "minutesLeft": int((s - now).total_seconds() // 60)})
         return 0
-    if not hit:
-        print(_c("未来两周没有课（假期/课表未排）✓", "green"))
-        return 0
-    off, s, e, name, loc, tea = hit
-    when = schedule.relative_day_label(off)
-    wd = "一二三四五六日"[s.weekday()]
-    line = (f"{_c(name, 'bold')}  {s:%H:%M}-{e:%H:%M}"
-            f"（{when} 周{wd} {s:%m/%d}）")
-    tail = " · ".join(x for x in (loc, tea) if x)
-    if tail:
-        line += f" · {tail}"
-    print(line)
-    print("还有 " + _c(_fmt_countdown(
-        int((s - now).total_seconds() // 60)), "cyan"))
+    for line in render.next_lesson_lines(hit, now):
+        print(line)
     return 0
 
 
@@ -509,7 +286,7 @@ def cmd_week(a) -> int:
     sc = _load_schedule()
     cur = sc.get("curriculum", {})
     today = dt.date.today()
-    cur_week = _current_week(sc, today) or 1
+    cur_week = schedule.current_week(sc, today) or 1
     week = a.week or cur_week
     maxw = int(cur.get("maxWeek") or 0)
     if maxw and a.week is not None and a.week > maxw:
@@ -517,7 +294,7 @@ def cmd_week(a) -> int:
         return 1
     monday, rows = schedule.week_rows(sc, week, ref_date=today)
     if a.json:
-        _print_json([
+        render.print_json([
             {"date": f"{s:%Y-%m-%d}", "start": f"{s:%H:%M}", "end": f"{e:%H:%M}",
              "name": name, "location": loc, "teacher": tea}
             for _, s, e, name, loc, tea in rows])
@@ -525,26 +302,11 @@ def cmd_week(a) -> int:
     if a.grid:
         from .weekgrid import render_week_grid
         print(render_week_grid(rows, week=week, monday=monday,
-                               today=dt.date.today(), color=_c,
+                               today=today, color=render.c,
                                width=None, header_rule=True))
         return 0
-    print(_c(f"第 {week} 教学周", "bold"),
-          _c(f"{monday:%m/%d} – {monday + dt.timedelta(days=6):%m/%d}", "cyan"))
-    if not rows:
-        print(_c("这一周没有课", "green"))
-        return 0
-    last_dow = 0
-    for dow, s, e, name, loc, tea in rows:
-        if dow != last_dow:
-            day = monday + dt.timedelta(days=dow - 1)
-            wd = "一二三四五六日"[dow - 1]
-            line = _c(f"周{wd} {day:%m/%d}", "yellow")
-            if day == dt.date.today():
-                line += _c(" ·今天", "cyan")
-            print(line)
-            last_dow = dow
-        print(f"  {s:%H:%M}-{e:%H:%M}  {_pad(_clip(name, 24), 24)}"
-              f"{_pad(_clip(loc, 14), 14)}{tea}")
+    for line in render.week_lines(rows, week, monday, today):
+        print(line)
     return 0
 
 
@@ -577,85 +339,30 @@ def cmd_hw(a) -> int:
         _stderr(paused)
     if failed:
         _stderr("⚠ 这些课的作业没拉到（可能未开放作业功能）："
-                + "、".join(_clip(n, 18) for n in failed[:6])
+                + "、".join(render.clip(n, 18) for n in failed[:6])
                 + (f" 等 {len(failed)} 门" if len(failed) > 6 else ""))
     if a.json:
         items = [
             {"course": r["course"], "title": r["title"], "status": r["status"],
-             "deadline": _jdt(r.get("deadline_dt")) or r.get("deadline"),
+             "deadline": render.jdt(r.get("deadline_dt")) or r.get("deadline"),
              "url": r.get("url") or ""}
             for r in rows]
-        _print_json({"stopped": paused, "complete": False, "items": items} if paused else items)
+        render.print_json({"stopped": paused, "complete": False, "items": items} if paused else items)
         return 3 if paused else 0
     if not rows:
         if paused or failed:
             return 3 if paused else 1
         what = f"「{a.course}」" if a.course else ""
-        print(_c(f"没有待交的作业 {what}✓", "green"))
+        print(render.c(f"没有待交的作业 {what}✓", "green"))
         return 0
-    now = dt.datetime.now()
-    widths = [16, 12, 22, 40]
-    print(_row(["截止", "剩余", "课程", "作业"], widths))
-    for r in rows:
-        d = r.get("deadline_dt")
-        if d is None:
-            dl, left = "未知", _c("—", "gray")
-        else:
-            dl = f"{d:%m-%d %H:%M}"
-            delta = (d - now).total_seconds()
-            if delta < 0:
-                left = _c("已过期", "red")
-            elif delta < 86400:
-                left = _c(f"{int(delta // 3600)} 小时", "red")
-            elif delta < 3 * 86400:
-                left = _c(f"{int(delta // 86400)} 天", "yellow")
-            else:
-                left = f"{int(delta // 86400)} 天"
-        print(_row([dl, left, _clip(r["course"], 22), _clip(r["title"], 40)], widths))
+    for line in render.hw_deadlines_lines(rows, dt.datetime.now()):
+        print(line)
     return 3 if paused else 0
-
-
-def _hw_status_style(status: str) -> tuple[str, str]:
-    """作业状态 → (显示文本, 颜色)：空=未知(灰)；已交(已完成/待批阅)=绿；
-    未交=黄；已截止(未交)=红。"""
-    from .client import is_homework_pending
-    s = (status or "").strip()
-    if not s:
-        return "未知", "gray"
-    if not is_homework_pending(s):
-        return s, "green"
-    return (s, "red") if "已截止" in s else (s, "yellow")
-
-
-def _hw_ls_lines(data: dict) -> list[str]:
-    """作业列表数据 → 表格行（表头 + 每份一行：序号/作业/状态）。纯渲染零网络。"""
-    widths = [4, 36, 12]
-    lines = [_row(["序号", "作业", "状态"], widths)]
-    for it in data.get("items") or []:
-        st, color = _hw_status_style(it.get("status"))
-        lines.append(_pad(str(it.get("index") or "?"), widths[0])
-                     + "  " + _pad(_clip(it.get("title") or "?", widths[1]),
-                                   widths[1])
-                     + "  " + _c(_pad(st, widths[2]).rstrip(), color))
-    return lines
-
-
-def _find_course(cli, kw: str, clazzid: str = "") -> dict | None:
-    """按关键词找课；--clazzid 给了就按班号精确定位（同名多班选班用）。"""
-    return cli.find_course(kw, clazzid)
-
-
-def _require_course(course: str, clazzid: str = "") -> bool:
-    """纯参数校验：课程关键词与 --clazzid 不能同时为空，错参数不付网络请求。"""
-    if not (course or "").strip() and not (clazzid or "").strip():
-        _stderr("请提供课程名关键词（或指定 --clazzid）")
-        return False
-    return True
 
 
 def cmd_hw_grades(a) -> int:
     """查看单门课已公布的作业分数与本页得分率。"""
-    from .grades import GradeError, GradePaused, overview
+    from .grades import GradeError, GradePaused, overview as grades_overview
     if not _require_course(a.course, a.clazzid):
         return 1
     if a.offset < 0 or not 1 <= a.limit <= 30:
@@ -664,7 +371,7 @@ def cmd_hw_grades(a) -> int:
     cli = _client()
     _login_or_die(cli)
     try:
-        result = overview(cli, a.course, a.clazzid, a.offset, a.limit)
+        result = grades_overview(cli, a.course, a.clazzid, a.offset, a.limit)
     except GradeError as exc:
         _stderr(str(exc))
         return 3 if (isinstance(exc, GradePaused) or "9010" in str(exc)) else 1
@@ -672,7 +379,7 @@ def cmd_hw_grades(a) -> int:
         _stderr("读取作业成绩失败，请核对网络和登录状态。")
         return 3 if "9010" in str(exc) else 1
     if a.json:
-        _print_json(result)
+        render.print_json(result)
     else:
         print(result["course"], result["note"])
         for row in result["items"]:
@@ -694,32 +401,25 @@ def cmd_hw_grades(a) -> int:
 
 
 def cmd_hw_ls(a) -> int:
-    if not _require_course(a.course, a.clazzid):
+    resolved = _resolve_course(a.course, a.clazzid)
+    if resolved is None:
         return 1
-    cli = _client()
-    _login_or_die(cli)
-    c = _find_course(cli, a.course, a.clazzid)
-    if not c:
-        hint = f"（--clazzid {a.clazzid} 也不匹配）" if a.clazzid else ""
-        _stderr(f"未找到包含「{a.course}」的课程{hint}")
-        return 1
+    cli, c = resolved
     try:
         data = cli.fetch_homework(c)
     except RuntimeError as e:
         if "workEnc" in str(e) and a.clazzid:
-            # 用户已选班仍失败：别再建议"加 --clazzid"，直接给出同名其他班号
             others = [str(x["clazzid"]) for x in cli.fetch_courses()
                       if x["name"] == c["name"]
                       and str(x["clazzid"]) != a.clazzid]
-            hint = (f"；同名班还有：{'、'.join(others)}"
-                    if others else "")
+            hint = f"；同名班还有：{'、'.join(others)}" if others else ""
             _stderr(f"班 {a.clazzid} 未生成作业签名（可能未开放作业功能）{hint}")
             return 1
         raise
     items = data.get("items") or []
     if a.json:
         prog = data.get("progress")
-        _print_json({
+        render.print_json({
             "course": c["name"],
             "progress": {"done": prog[0], "total": prog[1]} if prog else None,
             "items": [{"index": it["index"], "title": it["title"],
@@ -729,33 +429,14 @@ def cmd_hw_ls(a) -> int:
     head = f"作业 {len(items)} 份"
     if data.get("progress"):
         head += f"（进度 {data['progress'][0]}/{data['progress'][1]}）"
-    print(_c(c["name"], "bold"), _c(head, "cyan"))
+    print(render.c(c["name"], "bold"), render.c(head, "cyan"))
     if not items:
-        print(_c("（没有作业）", "dim"))
+        print(render.c("（没有作业）", "dim"))
         return 0
-    for line in _hw_ls_lines(data):
+    for line in render.hw_ls_lines(data):
         print(line)
-    print(_c("\n详情：xxt hw-info 课程名 序号", "dim"))
+    print(render.c("\n详情：xxt hw-info 课程名 序号", "dim"))
     return 0
-
-
-def _hw_info_lines(d: dict) -> list[str]:
-    """作业详情 dict → 键值展示行（缺字段 → "—"；时间单边不拼"至"）。纯渲染零网络。"""
-    def v(key):
-        s = d.get(key)
-        return str(s) if s not in (None, "") else "—"
-    st, color = _hw_status_style(d.get("status"))
-    start, end = d.get("start_time"), d.get("deadline")
-    span = f"{start} 至 {end}" if start and end else (start or end or "—")
-    rows = [
-        ("作业", _clip(v("title"), 56)),
-        ("状态", _c(st, color)),
-        ("题量", v("question_count")),
-        ("满分", v("full_score")),
-        ("作答时间", span),
-        ("得分", v("score")),
-    ]
-    return [_row([k, val], [10, 44]) for k, val in rows]
 
 
 def cmd_hw_questions(a) -> int:
@@ -787,7 +468,7 @@ def cmd_hw_questions(a) -> int:
                 out.write(data)
                 result["files"].append(out.name)
     if a.json:
-        _print_json(result)
+        render.print_json(result)
     else:
         print(result["title"], result["status"])
         for q in result["items"]:
@@ -807,32 +488,27 @@ def cmd_hw_questions(a) -> int:
 
 
 def cmd_hw_info(a) -> int:
-    if a.index < 1:   # 纯参数校验先于登录探测，错参数不付网络请求
+    if a.index < 1:
         _stderr("序号从 1 开始")
         return 1
-    if not _require_course(a.course, a.clazzid):
+    resolved = _resolve_course(a.course, a.clazzid)
+    if resolved is None:
         return 1
-    cli = _client()
-    _login_or_die(cli)
-    c = _find_course(cli, a.course, a.clazzid)
-    if not c:
-        hint = f"（--clazzid {a.clazzid} 也不匹配）" if a.clazzid else ""
-        _stderr(f"未找到包含「{a.course}」的课程{hint}")
-        return 1
+    cli, c = resolved
     try:
         d = cli.fetch_homework_detail(c, a.index)
     except IndexError as e:
         _stderr(str(e))
         return 1
     if a.json:
-        _print_json({
+        render.print_json({
             "course": c["name"], "index": d["index"], "status": d["status"],
             "title": d.get("title"), "questionCount": d.get("question_count"),
             "fullScore": d.get("full_score"), "startTime": d.get("start_time"),
             "deadline": d.get("deadline"), "score": d.get("score")})
         return 0
-    print(_c(c["name"], "bold"), _c(f"第 {d['index']} 份作业", "cyan"))
-    for line in _hw_info_lines(d):
+    print(render.c(c["name"], "bold"), render.c(f"第 {d['index']} 份作业", "cyan"))
+    for line in render.hw_info_lines(d):
         print(line)
     return 0
 
@@ -849,53 +525,19 @@ def cmd_exam(a) -> int:
     rows = res["items"]
     start = res["term_start"]
     if a.json:
-        _print_json([
-            {"name": r["name"], "start": _jdt(r["start"]), "end": _jdt(r["end"]),
+        render.print_json([
+            {"name": r["name"], "start": render.jdt(r["start"]), "end": render.jdt(r["end"]),
              "durationMin": r["durationMin"], "status": r["status"],
              "answer": r["answer"], "score": r["score"], "mode": r["mode"]}
             for r in rows])
         return 0
-    if start and not a.all:
-        print(_c(f"（只显示 {start:%Y-%m-%d} 开学后的考试；--all 看全部）",
-                 "dim"))
-    elif not start and not a.all:
-        # 无课表缓存 → 学期过滤静默失效，明说（跑一次 today/week 会建缓存）
-        print(_c("（无课表缓存，学期过滤未生效，往年考试也在内；"
-                 "先跑一次 xxt today 建缓存）", "dim"))
-    if not rows:
-        print(_c("没有考试安排", "green"))
-        return 0
-    widths = [22, 17, 8, 10, 8]
-    # --all 混排多个学年，时间列带两位年份才分得清往年今年
-    tfmt = "%y-%m-%d %H:%M" if a.all else "%m-%d %H:%M"
-    now = dt.datetime.now()
-    print(_c(_row(["考试", "时间", "时长", "状态", "分数"], widths), "bold"))
-    print(_c("─" * 73, "dim"))
-    for r in rows:
-        st_raw = _clip(r.get("status") or "?", 10)
-        if r["start"] <= now <= r["end"] or "进行中" in st_raw:
-            st = _c(st_raw, "bold", "red")
-        elif r["start"] > now or "未开始" in st_raw:
-            days = (r["start"].date() - now.date()).days
-            st = _c(st_raw, "yellow" if days <= 3 else "cyan")
-        else:
-            st = _c(st_raw, "gray")
-        sc_raw = str(r.get("score") or "").strip()
-        sc_txt = (_c(f"{sc_raw} 分", "green")
-                  if re.fullmatch(r"\d+(?:\.\d+)?", sc_raw) else _c("—", "gray"))
-        print(_row([_clip(r["name"], 22), f"{r['start']:{tfmt}}",
-                    f"{r['durationMin']}分", st, sc_txt], widths))
+    for line in render.exam_lines(rows, start, bool(a.all), dt.datetime.now()):
+        print(line)
     return 0
 
 
-def _notice_time(it) -> str:
-    """sendTime / completeTime 统一归一 → "YYYY-MM-DD HH:MM"。"""
-    from .client import notice_time_str
-    return notice_time_str(it)
-
-
 def cmd_notice(a) -> int:
-    if a.limit < 1:   # 纯参数校验先于登录探测
+    if a.limit < 1:
         _stderr("--limit 至少为 1")
         return 1
     att_type = (getattr(a, "type", "") or "").strip()
@@ -909,7 +551,7 @@ def cmd_notice(a) -> int:
         attachment_type=att_type,
     )
     if a.json:
-        _print_json([
+        render.print_json([
             {"title": it["title"],
              "sender": it["sender"],
              "time": it["time"],
@@ -924,25 +566,10 @@ def cmd_notice(a) -> int:
             what += f"含「{a.kw}」的"
         if att_type:
             what += f"类型 {att_type} "
-        print(_c(f"没有{what}通知", "green"))
+        print(render.c(f"没有{what}通知", "green"))
         return 0
-    for it in items:
-        head = _c("●", "cyan") if it["unread"] else _c("·", "gray")
-        atts = it["attachments"]
-        att_tag = ""
-        if atts:
-            kinds = ",".join(dict.fromkeys(x["kind"] for x in atts))
-            att_tag = " " + _c(f"[{kinds}]", "yellow")
-        print(f"{head} {it['title']}{att_tag}")
-        print(_c(f"   {it['sender']} · {it['time']}", "dim"))
-        for att in atts:
-            if att.get("title"):
-                print(_c(f"   📎 [{att['kind']}] {att['title']}", "dim"))
-        if a.full:
-            body = it["content"].strip()
-            if body:
-                print(f"   {body}")
-                print()
+    for line in render.notice_lines(items, full=bool(a.full)):
+        print(line)
     return 0
 
 
@@ -958,47 +585,40 @@ def cmd_progress(a) -> int:
     failed = res["failed"]
     if failed:
         _stderr("⚠ 以下课程进度未拉到："
-                + "、".join(_clip(r["course"], 18) for r in failed[:6])
+                + "、".join(render.clip(r["course"], 18) for r in failed[:6])
                 + (f" 等 {len(failed)} 门" if len(failed) > 6 else ""))
     todo = res["items"]
     if a.json:
-        _print_json([
+        render.print_json([
             {"course": r["course"], "done": r.get("done") or 0, "total": r.get("total") or 0,
              "left": max(0, (r.get("total") or 0) - (r.get("done") or 0))}
             for r in todo])
         return 0
     if not todo:
         if failed and res["ok_count"] == 0:
-            print(_c("未能获取任何课程的任务点进度（请检查网络或上方失败列表）", "yellow"))
+            print(render.c("未能获取任何课程的任务点进度（请检查网络或上方失败列表）", "yellow"))
             return 1
         if failed:
-            print(_c("其余课程任务点已完成（部分课程拉取失败，见上方告警）", "yellow"))
+            print(render.c("其余课程任务点已完成（部分课程拉取失败，见上方告警）", "yellow"))
             return 0
-        print(_c("任务点全部完成 ✓", "green"))
+        print(render.c("任务点全部完成 ✓", "green"))
         return 0
-    for r in todo:
-        done, total = r.get("done") or 0, r.get("total") or 0
-        left = max(0, total - done)
-        bar = _progress_bar(done, max(1, total), width=14, fill_style="green")
-        tail = (_c("已完成 ✓", "green") if left == 0
-                else _c(f"差 {left} 个", "yellow" if left < 5 else "red"))
-        print(f"{_pad(_clip(r['course'], 28), 30)} {bar} {_pad(f'{done}/{total}', 7, right=False)} {tail}")
+    for line in render.progress_lines(todo):
+        print(line)
     return 0
 
 
 def cmd_materials(a) -> int:
-    if not _require_course(a.course, getattr(a, "clazzid", "")):
+    clazzid = getattr(a, "clazzid", "")
+    if not _require_course(a.course, clazzid):
         return 1
     if a.depth < 1:
         _stderr("--depth 至少为 1")
         return 1
-    cli = _client()
-    _login_or_die(cli)
-    c = _find_course(cli, a.course, getattr(a, "clazzid", ""))
-    if not c:
-        hint = f"（--clazzid {a.clazzid} 也不匹配）" if getattr(a, "clazzid", "") else ""
-        _stderr(f"未找到包含「{a.course}」的课程{hint}")
+    resolved = _resolve_course(a.course, clazzid)
+    if resolved is None:
         return 1
+    cli, c = resolved
     folder = getattr(a, "folder", 0) or 0
     enc = getattr(a, "enc", "") or ""
     if a.find:
@@ -1006,121 +626,72 @@ def cmd_materials(a) -> int:
     else:
         items = cli.fetch_materials(c, folder_data_id=folder, folder_enc=enc)
     if a.json:
-        _print_json(items)
+        render.print_json(items)
         return 0
     if not items:
-        print(_c("（空）", "dim"))
+        print(render.c("（空）", "dim"))
         return 0
     for it in items:
         kind = it.get("type", "")
-        idtag = _c(f"[{it.get('data_id')}]", "dim")
-        icon = _c("📁", "cyan") if kind == "afolder" else "📄"
+        idtag = render.c(f"[{it.get('data_id')}]", "dim")
+        icon = render.c("📁", "cyan") if kind == "afolder" else "📄"
         label = it.get("path") or it.get("name") or "?"
         enc_hint = f"  enc={it['enc']}" if kind == "afolder" and it.get("enc") else ""
-        print(f"{icon} {label}  {idtag}{_c(enc_hint, 'dim')}")
-    print(_c("\n下载：xxt download 课程名 --id 编号（或 --find 关键词）",
-             "dim"))
+        print(f"{icon} {label}  {idtag}{render.c(enc_hint, 'dim')}")
+    print(render.c("\n下载：xxt download 课程名 --id 编号（或 --find 关键词）",
+                   "dim"))
     return 0
 
 
 def cmd_chapters(a) -> int:
-    """章节任务点明细——"这门课到底还剩哪几个视频没刷"。"""
-    if not _require_course(a.course, getattr(a, "clazzid", "")):
+    """章节任务点明细，查看尚未完成的小节。"""
+    resolved = _resolve_course(a.course, getattr(a, "clazzid", ""))
+    if resolved is None:
         return 1
-    cli = _client()
-    _login_or_die(cli)
-    c = _find_course(cli, a.course, getattr(a, "clazzid", ""))
-    if not c:
-        hint = f"（--clazzid {a.clazzid} 也不匹配）" if getattr(a, "clazzid", "") else ""
-        _stderr(f"未找到包含「{a.course}」的课程{hint}")
-        return 1
+    cli, c = resolved
     data = cli.fetch_chapters(c)
     prog = data.get("progress")
     nodes = data.get("nodes") or []
     if a.json:
-        _print_json({
+        render.print_json({
             "course": c["name"],
-            "progress": ({"done": prog[0], "total": prog[1]}
-                         if prog else None),
+            "progress": {"done": prog[0], "total": prog[1]} if prog else None,
             "nodes": [{"level": lvl, "text": t} for lvl, t in nodes],
         })
         return 0
-    print(_c(c["name"], "bold"),
-          _c(f"任务点 {prog[0]}/{prog[1]}" if prog else "（无总进度）", "cyan"))
-    if prog:
-        bar = _progress_bar(prog[0], prog[1], width=16, fill_style="green")
-        left = prog[1] - prog[0]
-        tail = _c(f" 差 {left} 个", "red") if left else _c(" 全部完成 ✓", "green")
-        print(f"{bar}{tail}")
-    # --todo 只看没完成的：跳过"已完成"小节；一级章没小节待办时也不必出
-    todo_only = a.todo
-    shown = 0
-    for lvl, text in nodes:
-        pending = "待完成" in text
-        if todo_only:
-            if lvl == 0:
-                continue          # 汇总行不含状态，todo 模式只出待办小节
-            if not pending:
-                continue
-        if lvl == 0:
-            print(_c(text, "bold", "cyan"))
-        elif pending:
-            print(_c(text, "red"))
-        elif "已完成" in text:
-            if not todo_only:
-                print(_c(text, "dim"))
-        else:
-            if not todo_only:
-                print(text)
-        shown += 1
-    if not shown:
-        done_all = bool(prog) and prog[0] >= prog[1]
-        print(_c("没有待完成的任务点 ✓" if done_all else "（没有章节内容）",
-                 "green" if done_all else "dim"))
-    elif todo_only:
-        n_left = sum(1 for lvl, t in nodes if lvl == 1 and "待完成" in t)
-        print(_c(f"\n共 {n_left} 个小节有待完成任务点", "dim"))
+    for line in render.chapters_lines(c["name"], prog, nodes, todo_only=bool(a.todo)):
+        print(line)
     return 0
 
 
 def _try_download(cli, c: dict, data_id: int, save: str, name: str,
                   code: str = ""):
-    """下载；9010 反爬拦截时按需引导人工验证码（不自动识码）。
-
-    拦截未解除一律 raise RuntimeError("9010 …")——main 会映射成退出码 3，
-    README 的退出码契约才兑现（return None 只能落 1）。
-    """
+    """下载资料，遇 9010 反爬拦截时引导人工验证码并在未解除时抛出异常。"""
     try:
         return cli.download_material(c, data_id, save, name)
     except RuntimeError as e:
         if "9010" not in str(e):
             raise
-    # 反爬拦截：验证码必须人工识读（程序不自动 OCR，那是反爬要防的滥用）
     cap = str(Path.home() / ".xxt_captcha.png")
-    if code:
-        # --code 是针对上一次存的图提交（取图会换新图作废旧码，别再取）
-        pass
-    else:
+    if not code:
         if not cli.fetch_antispider_captcha(cap):
-            raise RuntimeError(f"9010 反爬拦截，且取验证码图片失败，稍后再试")
+            raise RuntimeError("9010 反爬拦截，且取验证码图片失败，稍后再试")
         try:
             if sys.stdin.isatty():
-                print(_c(f"触发学习通反爬拦截，验证码已存 {cap}（打开看图）",
-                         "yellow"))
+                print(render.c(f"触发学习通反爬拦截，验证码已存 {cap}（打开看图）",
+                               "yellow"))
                 for _ in range(3):
                     code = input("输入图中 4 位验证码（回车放弃）: ").strip()
-                    if not code:
-                        break
-                    if len(code) == 4:
+                    if not code or len(code) == 4:
                         break
         except EOFError:
             code = ""
         if len(code) != 4:
             raise RuntimeError(
                 f"9010 反爬拦截未解除。验证码图片已存：{cap}\n"
-                f"打开图片识读后重跑，加 --code 四位码 参数提交")
+                "打开图片识读后重跑，加 --code 四位码 参数提交")
     if not cli.submit_antispider_captcha(code):
-        cli.fetch_antispider_captcha(cap)   # 换一张新图供下次尝试
+        cli.fetch_antispider_captcha(cap)
         raise RuntimeError(
             "9010 验证码不对或已跨会话失效（验证码与取图会话绑定）。"
             f"最稳路径：在本机终端直接跑 xxt download（交互输入验证码）。"
@@ -1129,21 +700,17 @@ def _try_download(cli, c: dict, data_id: int, save: str, name: str,
 
 
 def cmd_download(a) -> int:
-    if not _require_course(a.course, getattr(a, "clazzid", "")):
+    clazzid = getattr(a, "clazzid", "")
+    if not _require_course(a.course, clazzid):
         return 1
     if not a.id and not a.find:
         _stderr("要 --id 编号或 --find 关键词（先 xxt materials 看看）")
         return 1
-    cli = _client()
-    _login_or_die(cli)
-    c = _find_course(cli, a.course, getattr(a, "clazzid", ""))
-    if not c:
-        hint = f"（--clazzid {a.clazzid} 也不匹配）" if getattr(a, "clazzid", "") else ""
-        _stderr(f"未找到包含「{a.course}」的课程{hint}")
+    resolved = _resolve_course(a.course, clazzid)
+    if resolved is None:
         return 1
+    cli, c = resolved
     hit = None
-    # --id 时先查顶层（1 个请求就够），没有再递归下钻——一律 DFS 会为
-    # 顶层文件白付整棵资料树的请求，还受 50 条命中封顶牵连
     if a.id:
         for it in cli.fetch_materials(c):
             if it.get("data_id") == a.id:
@@ -1177,86 +744,60 @@ def cmd_download(a) -> int:
     out = _try_download(cli, c, hit["data_id"], save, out_name, a.code)
     if not out:
         return 1
-    print(_c(f"已下载：{out['path']}（{out['size'] // 1024} KB）", "green"))
+    print(render.c(f"已下载：{out['path']}（{out['size'] // 1024} KB）", "green"))
     return 0
 
 
 def cmd_active(a) -> int:
-    """课程课堂活动列表（签到/随堂测验/投票/抢答等）。"""
-    if not _require_course(a.course, a.clazzid):
+    """课程课堂活动列表。"""
+    resolved = _resolve_course(a.course, a.clazzid)
+    if resolved is None:
         return 1
-    cli = _client()
-    _login_or_die(cli)
-    c = _find_course(cli, a.course, a.clazzid)
-    if not c:
-        hint = f"（--clazzid {a.clazzid} 也不匹配）" if a.clazzid else ""
-        _stderr(f"未找到包含「{a.course}」的课程{hint}")
-        return 1
+    cli, c = resolved
     items = cli.fetch_activities(c)
     if a.ongoing:
         items = [it for it in items if it["status_code"] == 1]
     if a.json:
-        _print_json({"course": c["name"], "clazzid": c["clazzid"], "items": items})
+        render.print_json({"course": c["name"], "clazzid": c["clazzid"], "items": items})
         return 0
-    print(_c(c["name"], "bold"), _c(f"课堂活动 {len(items)} 项", "cyan"))
-    if not items:
-        print(_c("（没有进行中的活动）" if a.ongoing else "（暂无课堂活动记录）", "dim"))
-        return 0
-    widths = [12, 26, 8, 8, 16]
-    print(_c(_row(["类型", "名称", "状态", "参与", "时间"], widths), "dim"))
-    print(_c("─" * 78, "dim"))
-    for it in items:
-        st = (_c("进行中", "bold", "red") if it["status_code"] == 1
-              else _c(it["status"], "gray"))
-        part = _c("已参与", "green") if it["participated"] else _c("未参与", "yellow")
-        print(_row([_clip(it["type_name"], 12), _clip(it["title"], 26),
-                    st, part, _clip(it["time"] or "—", 16)], widths))
+    for line in render.activities_lines(c["name"], items, ongoing_only=bool(a.ongoing)):
+        print(line)
     return 0
 
 
 def cmd_course_notice(a) -> int:
-    """课程公告/课程详情弹窗内容。"""
-    if not _require_course(a.course, a.clazzid):
+    """课程公告与课程详情弹窗内容。"""
+    resolved = _resolve_course(a.course, a.clazzid)
+    if resolved is None:
         return 1
-    cli = _client()
-    _login_or_die(cli)
-    c = _find_course(cli, a.course, a.clazzid)
-    if not c:
-        hint = f"（--clazzid {a.clazzid} 也不匹配）" if a.clazzid else ""
-        _stderr(f"未找到包含「{a.course}」的课程{hint}")
-        return 1
+    cli, c = resolved
     items = cli.fetch_course_notices(c)
     if a.json:
-        _print_json({"course": c["name"], "clazzid": c["clazzid"], "items": items})
+        render.print_json({"course": c["name"], "clazzid": c["clazzid"], "items": items})
         return 0
-    print(_c(c["name"], "bold"), _c(f"课程公告/信息（{len(items)} 项）", "cyan"))
+    print(render.c(c["name"], "bold"), render.c(f"课程公告/信息（{len(items)} 项）", "cyan"))
     if not items:
-        print(_c("（暂无课程公告）", "dim"))
+        print(render.c("（暂无课程公告）", "dim"))
         return 0
     for it in items:
-        print(_c(f"■ {it['label']}", "yellow"))
+        print(render.c(f"■ {it['label']}", "yellow"))
         print(f"  {it['content']}")
     return 0
 
 
 def cmd_wrong(a) -> int:
     """课程错题集查询。"""
-    if not _require_course(a.course, a.clazzid):
+    resolved = _resolve_course(a.course, a.clazzid)
+    if resolved is None:
         return 1
-    cli = _client()
-    _login_or_die(cli)
-    c = _find_course(cli, a.course, a.clazzid)
-    if not c:
-        hint = f"（--clazzid {a.clazzid} 也不匹配）" if a.clazzid else ""
-        _stderr(f"未找到包含「{a.course}」的课程{hint}")
-        return 1
+    cli, c = resolved
     items = cli.fetch_wrong_questions(c, keyword=a.kw or "", qtype=a.type or "")
     if a.json:
-        _print_json({"course": c["name"], "clazzid": c["clazzid"], "items": items})
+        render.print_json({"course": c["name"], "clazzid": c["clazzid"], "items": items})
         return 0
-    print(_c(c["name"], "bold"), _c(f"错题集（{len(items)} 题）", "cyan"))
+    print(render.c(c["name"], "bold"), render.c(f"错题集（{len(items)} 题）", "cyan"))
     if not items:
-        print(_c("（暂无错题）", "green"))
+        print(render.c("（暂无错题）", "green"))
         return 0
     for q in items:
         tag = f"[{q['type']}] " if q.get("type") else ""
@@ -1264,12 +805,12 @@ def cmd_wrong(a) -> int:
         for opt in q.get("options") or []:
             print(f"   {opt}")
         if q.get("answer"):
-            print(_c(f"   参考：{q['answer']}", "dim"))
+            print(render.c(f"   参考：{q['answer']}", "dim"))
     return 0
 
 
 def cmd_pan_dl(a) -> int:
-    """下载个人云盘单个文件（<500MB）。"""
+    """下载个人云盘单个文件。"""
     if not (a.file_id or "").strip():
         _stderr("请提供云盘文件 id（先运行 xxt pan 查看）")
         return 1
@@ -1278,9 +819,9 @@ def cmd_pan_dl(a) -> int:
     save = str(Path(a.dir).resolve())
     out = cli.download_pan_file(a.file_id, save, folder_id=a.folder or "", filename=a.name or "")
     if a.json:
-        _print_json(out)
+        render.print_json(out)
         return 0
-    print(_c(f"已下载：{out['path']}（{out['size'] // 1024} KB）", "green"))
+    print(render.c(f"已下载：{out['path']}（{out['size'] // 1024} KB）", "green"))
     return 0
 
 
@@ -1303,7 +844,7 @@ def cmd_digest(a) -> int:
     if brief["hw_paused"]:
         _stderr(brief["hw_paused"])
         if a.json:
-            _print_json({"stopped": brief["hw_paused"], "complete": False})
+            render.print_json({"stopped": brief["hw_paused"], "complete": False})
         return 3
     if brief["hw_error"] is not None:
         _stderr(f"⚠ 作业截止拉取失败：{brief['hw_error']}")
@@ -1311,92 +852,13 @@ def cmd_digest(a) -> int:
             return 1
     if brief["notice_error"] is not None:
         _stderr(f"⚠ 通知拉取失败：{brief['notice_error']}")
-
-    now = brief["now"]
-    today = brief["today"]
-    week = brief["week"]
-    today_rows = brief["today_rows"]
-    nxt = brief["next_lesson"]
-    hw_rows = brief["hw_rows"]
-    hw_failed = brief["hw_failed"]
-    notices = brief["notices"]
-
     if a.json:
-        _print_json({
-            "date": f"{today:%Y-%m-%d}",
-            "week": week,
-            "offline": bool(a.offline),
-            "today": [
-                {"start": _jdt(s), "end": _jdt(e), "name": name,
-                 "location": loc, "teacher": tea,
-                 "state": schedule.lesson_state(s, e, now)}
-                for _, s, e, name, loc, tea in today_rows],
-            "next": (None if not nxt else {
-                "name": nxt[3], "start": _jdt(nxt[1]), "end": _jdt(nxt[2]),
-                "location": nxt[4], "teacher": nxt[5], "daysAhead": nxt[0],
-                "minutesLeft": int((nxt[1] - now).total_seconds() // 60)}),
-            "deadlines": [
-                {"course": r["course"], "title": r["title"], "status": r["status"],
-                 "deadline": _jdt(r.get("deadline_dt")) or r.get("deadline")}
-                for r in hw_rows],
-            "deadline_errors": hw_failed,
-            "notices": [
-                {"title": it["title"],
-                 "sender": it["sender"],
-                 "time": it["time"],
-                 "unread": it["unread"],
-                 "summary": it["content"][:120],
-                 "attachments": it["attachments"]}
-                for it in notices],
-        })
+        render.print_json(render.digest_json(brief))
         return 0
-
-    wd = "一二三四五六日"[today.weekday()]
-    mode_tag = " · 离线模式" if a.offline else ""
-    print(_c(f"学习通今日简报 · {today:%Y-%m-%d} 周{wd}", "bold"),
-          _c((f"第 {week} 周" if week else "无课表缓存") + mode_tag, "cyan"))
-
-    print(_c("\n[今日课表]", "bold"))
-    if not brief["has_schedule"]:
-        print(_c("  无本地课表缓存（运行 xxt refresh 同步）", "dim"))
-    elif not today_rows:
-        print(_c("  今天没有课 ✓", "green"))
-    else:
-        for _, s, e, name, loc, tea in today_rows:
-            state = schedule.lesson_state(s, e, now)
-            st = (_c(state, "green") if state == "进行中"
-                  else (_c(state, "gray") if state == "已结束" else _c(state, "dim")))
-            print(f"  {s:%H:%M}-{e:%H:%M}  {_clip(name, 26)}  {_clip(loc, 14)}  {st}")
-
-    if nxt:
-        off, s, e, name, loc, tea = nxt
-        when = schedule.relative_day_label(off)
-        mins = int((s - now).total_seconds() // 60)
-        print(_c("\n[下一节课]", "bold"),
-              f"{name} {s:%H:%M}-{e:%H:%M}（{when} · 还有 {_fmt_countdown(mins)}）")
-
-    if not a.offline:
-        print(_c(f"\n[待交作业（含已过期，未来 {a.days} 天窗）]", "bold"))
-        if hw_failed:
-            _stderr("⚠ 未拉到作业：" + "、".join(_clip(n, 18) for n in hw_failed[:6]))
-        if not hw_rows and not hw_failed:
-            print(_c("  没有待交作业 ✓", "green"))
-        else:
-            for r in hw_rows[:10]:
-                d = r.get("deadline_dt")
-                dl = f"{d:%m-%d %H:%M}" if d else (r.get("deadline") or "截止未知")
-                print(f"  {dl:<14} {_clip(r['course'], 18)} · {_clip(r['title'], 32)}")
-            if len(hw_rows) > 10:
-                print(_c(f"  … 其余 {len(hw_rows) - 10} 项略（完整列表见 xxt hw）", "dim"))
-
-        if a.notices > 0:
-            print(_c(f"\n[最新通知（{len(notices)} 条）]", "bold"))
-            if not notices:
-                print(_c("  暂无通知", "dim"))
-            for it in notices:
-                mark = _c("●", "cyan") if it["unread"] else _c("·", "gray")
-                print(f"  {mark} {_clip(it['title'], 42)}  "
-                      + _c(f"{it['time']}", "dim"))
+    if not a.offline and brief["hw_failed"]:
+        _stderr("⚠ 未拉到作业：" + "、".join(render.clip(n, 18) for n in brief["hw_failed"][:6]))
+    for line in render.digest_lines(brief, days=a.days, notice_limit=a.notices):
+        print(line)
     return 0
 
 
@@ -1405,19 +867,19 @@ def cmd_pan(a) -> int:
     _login_or_die(cli)
     d = cli.fetch_pan_files(a.folder)
     if a.json:
-        _print_json(d)
+        render.print_json(d)
         return 0
     rows = d.get("items") if isinstance(d, dict) else d
     where = d.get("where", "?") if isinstance(d, dict) else "?"
-    print(_c(f"{where}（{len(rows or [])} 项）", "dim"))
+    print(render.c(f"{where}（{len(rows or [])} 项）", "dim"))
     for f in rows or []:
         kind = f.get("kind") or f.get("type") or ""
-        size = f"  {_pad(f.get('size') or '-', 8)}" if kind != "folder" else ""
+        size = f"  {render.pad(f.get('size') or '-', 8)}" if kind != "folder" else ""
         print(f"{'📁' if kind == 'folder' else '📄'} "
               f"{f.get('name') or f.get('title')}{size}  "
-              + _c(f"[{f.get('id', '')}]", "dim"))
+              + render.c(f"[{f.get('id', '')}]", "dim"))
     if any((f.get("kind") == "folder" for f in rows or [])):
-        print(_c("下钻：xxt pan 文件夹id", "dim"))
+        print(render.c("下钻：xxt pan 文件夹id", "dim"))
     return 0
 
 
@@ -1430,8 +892,8 @@ def cmd_ics(a) -> int:
     path = Path(a.output).resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(ics, encoding="utf-8", newline="")
-    print(_c(f"已导出：{path}（{ics.count('BEGIN:VEVENT')} 节课，"
-             f"含 30 分钟前提醒）", "green"))
+    print(render.c(f"已导出：{path}（{ics.count('BEGIN:VEVENT')} 节课，"
+                   f"含 30 分钟前提醒）", "green"))
     return 0
 
 
@@ -1661,12 +1123,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
-    _setup_console()
+    render.setup_console()
     args = build_parser().parse_args(argv)
-    # 管道消费自动 JSON（对标 tamnd/bili-cli：非 TTY 默认机器格式）；
-    # XXT_TABLE=1 可强制表格。带 --json 的命令才翻转；显式 --grid
-    # 的用户明确要网格，隐式管道行为不得覆盖显式 flag。
-    import os
     if (not sys.stdout.isatty() and hasattr(args, "json")
             and os.environ.get("XXT_TABLE") is None
             and not getattr(args, "grid", False)):
@@ -1679,9 +1137,7 @@ def main(argv=None) -> int:
     except SystemExit:
         raise
     except Exception as e:  # noqa: BLE001
-        print(_c(f"出错了：{e}", "red"), file=sys.stderr)
-        # 退出码语义：0 成功 / 1 一般错误 / 2 未登录 / 3 触发 9010 反爬
-        # / 130 Ctrl+C——脚本和 agent 可精确分支
+        print(render.c(f"出错了：{e}", "red"), file=sys.stderr)
         return 3 if "9010" in str(e) else 1
 
 

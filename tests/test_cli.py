@@ -34,13 +34,13 @@ def _lesson(name, dow, begin, length, weeks):
 
 
 def test_cli_helpers_and_parser():
-    """CLI 纯函数层：CJK 宽度/截断/子命令装配（不碰网络）。"""
-    from xuexitong_mcp import cli
-    assert cli._w("数字信号处理") == 12
-    assert cli._w("HW1") == 3
-    assert cli._pad("ab", 5) == "ab   "
-    assert cli._w(cli._clip("数字信号处理_DSP", 10)) <= 10
-    assert cli._clip("abc", 10) == "abc"
+    """验证渲染宽度原语与 CLI 子命令解析器装配。"""
+    from xuexitong_mcp import cli, render
+    assert render.w("数字信号处理") == 12
+    assert render.w("HW1") == 3
+    assert render.pad("ab", 5) == "ab   "
+    assert render.w(render.clip("数字信号处理_DSP", 10)) <= 10
+    assert render.clip("abc", 10) == "abc"
     p = cli.build_parser()
     a = p.parse_args(["today"])
     assert a.fn is cli.cmd_today
@@ -64,7 +64,7 @@ def test_client_exam_rows_parse():
 
 
 def test_cli_next_lesson_same_day_and_next_week():
-    from xuexitong_mcp import cli as xxt
+    from xuexitong_mcp import schedule
     fw = datetime(2026, 9, 7).date()
     sc = _fake_sc(fw, [
         _lesson("信号", 1, 1, 2, "1-20"),
@@ -72,56 +72,56 @@ def test_cli_next_lesson_same_day_and_next_week():
         _lesson("毛概", 5, 1, 2, "1-20"),
     ])
     now = datetime(2026, 10, 26, 7, 0)
-    hit = xxt._next_lesson(sc, now)
+    hit = schedule.next_lesson(sc, now)
     assert hit and hit[0] == 0 and hit[3] == "信号"
     assert hit[1] == datetime(2026, 10, 26, 8, 0)
-    hit = xxt._next_lesson(sc, datetime(2026, 10, 26, 12, 0))
+    hit = schedule.next_lesson(sc, datetime(2026, 10, 26, 12, 0))
     assert hit and hit[0] == 0 and hit[3] == "物理"
-    hit = xxt._next_lesson(sc, datetime(2026, 10, 30, 9, 30))
+    hit = schedule.next_lesson(sc, datetime(2026, 10, 30, 9, 30))
     assert hit and hit[0] == 3 and hit[3] == "信号"
     assert hit[1] == datetime(2026, 11, 2, 8, 0)
 
 
 def test_cli_next_lesson_weeks_filter_and_none():
-    from xuexitong_mcp import cli as xxt
+    from xuexitong_mcp import schedule
     fw = datetime(2026, 9, 7).date()
     sc = _fake_sc(fw, [_lesson("单周课", 1, 1, 2, "2")])
-    assert xxt._next_lesson(sc, datetime(2026, 10, 26, 7, 0)) is None
-    hit = xxt._next_lesson(sc, datetime(2026, 9, 14, 7, 0))
+    assert schedule.next_lesson(sc, datetime(2026, 10, 26, 7, 0)) is None
+    hit = schedule.next_lesson(sc, datetime(2026, 9, 14, 7, 0))
     assert hit and hit[3] == "单周课" and hit[0] == 0
     sc2 = _fake_sc(fw, [_lesson("双段课", 1, 1, 1, "2,10")])
-    hit = xxt._next_lesson(sc2, datetime(2026, 10, 26, 7, 0))
+    hit = schedule.next_lesson(sc2, datetime(2026, 10, 26, 7, 0))
     assert hit and hit[3] == "双段课" and hit[0] == 14
     assert hit[1].date() == datetime(2026, 11, 9).date()
     sc3 = _fake_sc(fw, [_lesson("超界课", 3, 1, 1, "10")])
-    assert xxt._next_lesson(sc3, datetime(2026, 10, 26, 7, 0)) is None
+    assert schedule.next_lesson(sc3, datetime(2026, 10, 26, 7, 0)) is None
 
 
 def test_cli_fmt_countdown():
-    from xuexitong_mcp import cli as xxt
-    assert xxt._fmt_countdown(45) == "45 分钟"
-    assert xxt._fmt_countdown(60) == "1 小时"
-    assert xxt._fmt_countdown(89) == "1 小时 29 分"
-    assert xxt._fmt_countdown(1440) == "1 天"
-    assert xxt._fmt_countdown(1500) == "1 天 1 小时"
+    from xuexitong_mcp import schedule
+    assert schedule.fmt_countdown(45) == "45 分钟"
+    assert schedule.fmt_countdown(60) == "1 小时"
+    assert schedule.fmt_countdown(89) == "1 小时 29 分"
+    assert schedule.fmt_countdown(1440) == "1 天"
+    assert schedule.fmt_countdown(1500) == "1 天 1 小时"
 
 
 def test_cli_today_rows_zero_network_shape():
-    from xuexitong_mcp import cli as xxt
+    from xuexitong_mcp import schedule
     fw = datetime(2026, 9, 7).date()
     sc = _fake_sc(fw, [
         _lesson("信号", 2, 1, 2, "1-20"),
         _lesson("无周串", 2, 4, 1, ""),
     ])
-    rows = xxt._today_rows(sc)
+    rows = schedule.today_rows(sc)
     assert all(r[1] <= r[2] for r in rows)
 
 
 def test_cli_hw_ls_lines_render():
-    """hw-ls 行渲染：序号/截断标题/状态列（空状态→未知，超长截断）。"""
-    from xuexitong_mcp import cli as xxt
-    old = xxt._COLOR
-    xxt._COLOR = False
+    """验证 hw-ls 表格渲染的序号、截断标题与状态列对齐。"""
+    from xuexitong_mcp import render
+    old = render._COLOR
+    render._COLOR = False
     try:
         data = {"progress": (3, 5), "items": [
             {"index": 1, "title": "实验一 信号采样", "status": "已完成", "url": ""},
@@ -129,7 +129,7 @@ def test_cli_hw_ls_lines_render():
             {"index": 3, "title": "实验三 滤波器设计", "status": "", "url": ""},
             {"index": 4, "title": "超长作业标题" * 20, "status": "待批阅", "url": ""},
         ]}
-        lines = xxt._hw_ls_lines(data)
+        lines = render.hw_ls_lines(data)
         assert len(lines) == 5 and lines[0].startswith("序号")
         assert lines[1].startswith("1") and "实验一 信号采样" in lines[1]
         assert "已完成" in lines[1]
@@ -137,47 +137,47 @@ def test_cli_hw_ls_lines_render():
         assert "未知" in lines[3]
         assert "…" in lines[4] and "待批阅" in lines[4]
         for ln, st in ((lines[1], "已完成"), (lines[2], "未提交")):
-            assert xxt._w(ln[:ln.index(st)]) == \
-                xxt._w(lines[0][:lines[0].index("状态")])
-        assert len(xxt._hw_ls_lines({"progress": None, "items": []})) == 1
+            assert render.w(ln[:ln.index(st)]) == \
+                render.w(lines[0][:lines[0].index("状态")])
+        assert len(render.hw_ls_lines({"progress": None, "items": []})) == 1
     finally:
-        xxt._COLOR = old
+        render._COLOR = old
 
 
 def test_cli_hw_status_style():
-    from xuexitong_mcp import cli as xxt
-    assert xxt._hw_status_style("已完成") == ("已完成", "green")
-    assert xxt._hw_status_style("待批阅") == ("待批阅", "green")
-    assert xxt._hw_status_style("未提交") == ("未提交", "yellow")
-    assert xxt._hw_status_style("已截止") == ("已截止", "red")
-    assert xxt._hw_status_style("") == ("未知", "gray")
-    assert xxt._hw_status_style(None) == ("未知", "gray")
+    from xuexitong_mcp import render
+    assert render.hw_status_style("已完成") == ("已完成", "green")
+    assert render.hw_status_style("待批阅") == ("待批阅", "green")
+    assert render.hw_status_style("未提交") == ("未提交", "yellow")
+    assert render.hw_status_style("已截止") == ("已截止", "red")
+    assert render.hw_status_style("") == ("未知", "gray")
+    assert render.hw_status_style(None) == ("未知", "gray")
 
 
 def test_cli_hw_info_lines():
-    """hw-info 键值渲染：缺字段→"—"，双边时间拼"至"、单边不拼。"""
-    from xuexitong_mcp import cli as xxt
-    old = xxt._COLOR
-    xxt._COLOR = False
+    """验证 hw-info 键值渲染对缺失字段与单边时间的处理。"""
+    from xuexitong_mcp import render
+    old = render._COLOR
+    render._COLOR = False
     try:
         d = {"index": 2, "status": "已完成", "title": "实验4 整体调试实验报告",
              "question_count": 1, "full_score": 100,
              "start_time": "06-21 18:51", "deadline": "07-01 18:51",
              "score": "68"}
-        lines = xxt._hw_info_lines(d)
+        lines = render.hw_info_lines(d)
         join = "\n".join(lines)
         assert len(lines) == 6
         assert "实验4 整体调试实验报告" in join
         assert "06-21 18:51 至 07-01 18:51" in join
         assert "100" in join and "68" in join and "已完成" in join
-        empty = xxt._hw_info_lines({"index": 1, "status": ""})
+        empty = render.hw_info_lines({"index": 1, "status": ""})
         j2 = "\n".join(empty)
         assert "—" in j2 and " 至 " not in j2 and "未知" in j2
-        one = xxt._hw_info_lines({"start_time": "06-21 18:51"})
+        one = render.hw_info_lines({"start_time": "06-21 18:51"})
         j3 = "\n".join(one)
         assert "06-21 18:51" in j3 and " 至 " not in j3
     finally:
-        xxt._COLOR = old
+        render._COLOR = old
 
 
 def test_cli_parser_hw_ls_and_hw_info():
@@ -226,14 +226,14 @@ def test_cli_parser_json_registered_everywhere():
 
 
 def test_cli_notice_time_normalize():
-    from xuexitong_mcp import cli as xxt
-    assert xxt._notice_time({"sendTime": "2026-10-22 16:47:26"}) == \
+    from xuexitong_mcp.client import notice_time_str
+    assert notice_time_str({"sendTime": "2026-10-22 16:47:26"}) == \
         "2026-10-22 16:47"
     ms = 1761228446000
     for v in (ms, str(ms)):
-        out = xxt._notice_time({"sendTime": v})
+        out = notice_time_str({"sendTime": v})
         assert len(out) == 16 and out[4] == "-" and out[10] == " ", v
-    assert xxt._notice_time({}) == ""
+    assert notice_time_str({}) == ""
 
 
 def test_cli_weekgrid_module_pure():
@@ -466,9 +466,9 @@ def test_shared_modules_import_direction():
     excluded = {"__init__.py", "__main__.py", "cli.py", "server.py"}
     shared = sorted(p for p in pkg_dir.glob("*.py") if p.name not in excluded)
     names = {p.name for p in shared}
-    for required in ("client.py", "schedule.py", "overview.py", "term.py",
-                     "homework_scan.py", "grades.py", "attachments.py",
-                     "questions.py", "weekgrid.py"):
+    for required in ("client.py", "schedule.py", "overview.py", "safety.py",
+                     "render.py", "term.py", "homework_scan.py", "grades.py",
+                     "attachments.py", "questions.py", "weekgrid.py"):
         assert required in names, f"缺少公共模块 {required}"
     for path in shared:
         imported = _imported_local_modules(path)

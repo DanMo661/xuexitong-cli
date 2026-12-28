@@ -12,6 +12,8 @@ xuexitong_mcp/
   client.py        # 协议层（成熟，勿大改）：登录/课表/作业/资料/通知/进度 + 原子写盘/数据目录解析
   schedule.py      # 课表缓存与日程计算公共层，CLI 与 MCP 平级复用
   overview.py      # 跨课程查询、范围筛选、状态快照与简报聚合公共层，CLI 与 MCP 共用
+  safety.py        # 输出文本净化、敏感参数脱敏、写入目录边界校验与原子文本落盘
+  render.py        # CLI 终端样式、东亚字符宽度对齐、JSON 序列化与纯函数渲染层
   questions.py     # 作业题目预览、HTML 清洗与题图校验读取
   attachments.py   # 教师作业附件识别与安全下载
   grades.py        # 单课已批阅作业成绩与得分率分页统计
@@ -22,8 +24,10 @@ xuexitong_mcp/
   server.py        # MCP 服务器与工具注册
 tests/
   run_tests.py          # 协议层 + 下载 + 安全 + MCP 核心单测入口（自动串跑全部子测试）
-  test_cli.py           # CLI 解析与渲染纯函数单测
+  test_cli.py           # CLI 解析与架构约束单测
   test_overview.py      # 跨课程查询、范围筛选、进度去重与简报聚合单测
+  test_render.py        # 终端样式原语与纯函数渲染单测
+  test_safety.py        # 输出净化、参数脱敏与写入目录安全单测
   test_weekgrid.py      # 终端课表网格单测
   test_questions.py     # 作业题目预览与题图安全单测
   test_attachments.py   # 教师作业附件识别与安全下载单测

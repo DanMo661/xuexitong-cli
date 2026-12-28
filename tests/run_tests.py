@@ -309,12 +309,11 @@ def test_is_antispider_location():
 
 
 def test_cached_schedule_freshness():
-    """today 的 24h 新鲜度判定：<24h 命中、>=24h 过期、无 saved_at 不命中、
-    不给 max_age_h 时只要有 lessons 就命中（week/ics 语义）。"""
+    """校验本地课表缓存时效逻辑，区分 24 小时过期、缺时间戳与不限龄模式。"""
     import json as _json
     import tempfile
     from pathlib import Path
-    from xuexitong_mcp import cli as xcli
+    from xuexitong_mcp import schedule
 
     def make(saved_at):
         fd, name = tempfile.mkstemp(suffix=".json")
@@ -331,52 +330,48 @@ def test_cached_schedule_freshness():
     fresh = make(now.strftime("%Y-%m-%dT%H:%M:%S"))
     stale = make((now - timedelta(hours=25)).strftime("%Y-%m-%dT%H:%M:%S"))
     nosaved = make(None)
-    missing = Path(tempfile.gettempdir()) / f"nope_{os.getpid()}.json"  # 不建目录，免得在仓库根留 tmp*
+    missing = Path(tempfile.gettempdir()) / f"nope_{os.getpid()}.json"
     try:
-        assert xcli._cached_schedule(max_age_h=24, path=fresh) is not None
-        assert xcli._cached_schedule(max_age_h=24, path=stale) is None
-        assert xcli._cached_schedule(max_age_h=24, path=nosaved) is None
-        assert xcli._cached_schedule(path=missing) is None
-        # 无龄限：过期缓存也命中（week/ics 用）
-        assert xcli._cached_schedule(path=stale) is not None
+        assert schedule.cached_schedule(max_age_h=24, path=fresh) is not None
+        assert schedule.cached_schedule(max_age_h=24, path=stale) is None
+        assert schedule.cached_schedule(max_age_h=24, path=nosaved) is None
+        assert schedule.cached_schedule(path=missing) is None
+        assert schedule.cached_schedule(path=stale) is not None
     finally:
         for f in (fresh, stale, nosaved):
             f.unlink(missing_ok=True)
 
 
 def test_current_week_derived_from_first_week_date():
-    """教学周由 firstWeekDate 推导（缓存的 realCurrentWeek 是存盘时的值），
-    越界回退服务端周数。"""
-    from xuexitong_mcp import cli as xcli
+    """教学周由 firstWeekDate 推导，越界或缺失时回退服务端周数。"""
+    from xuexitong_mcp import schedule
     cur = {"firstWeekDate": 1788105600000, "maxWeek": 25}  # 2026-08-31 周一
-    assert xcli._current_week({"curriculum": cur}, date(2026, 10, 26)) == 9
-    assert xcli._current_week({"curriculum": cur}, date(2026, 8, 31)) == 1
-    # 学期末之后按 maxWeek 封顶 → 回退服务端字段
+    assert schedule.current_week({"curriculum": cur}, date(2026, 10, 26)) == 9
+    assert schedule.current_week({"curriculum": cur}, date(2026, 8, 31)) == 1
     fallback = {"curriculum": {"firstWeekDate": 1788105600000,
                                "maxWeek": 16, "realCurrentWeek": 12}}
-    assert xcli._current_week(fallback, date(2027, 3, 1)) == 12
-    # 无锚点日期：直接用服务端周数
-    assert xcli._current_week(
+    assert schedule.current_week(fallback, date(2027, 3, 1)) == 12
+    assert schedule.current_week(
         {"curriculum": {"currentWeek": 7}}, date(2026, 10, 26)) == 7
 
 
 def test_json_output_format():
-    """--json 输出契约：datetime → "YYYY-MM-DD HH:MM"、无颜色码、UTF-8 中文原样。"""
+    """验证 JSON 输出契约：统一时间格式、无颜色码、中文原样保留。"""
     import io
     import json as _json
     from contextlib import redirect_stdout
-    from xuexitong_mcp import cli as xcli
+    from xuexitong_mcp import render
 
     buf = io.StringIO()
     with redirect_stdout(buf):
-        xcli._print_json([{"start": xcli._jdt(datetime(2026, 10, 26, 14, 0)),
-                           "name": "电磁场与微波技术", "deadline": xcli._jdt(None)}])
+        render.print_json([{"start": render.jdt(datetime(2026, 10, 26, 14, 0)),
+                            "name": "电磁场与微波技术", "deadline": render.jdt(None)}])
     out = buf.getvalue()
-    assert "\033[" not in out                      # 无颜色码
+    assert "\033[" not in out
     data = _json.loads(out)
-    assert data[0]["start"] == "2026-10-26 14:00"   # 统一时间格式
+    assert data[0]["start"] == "2026-10-26 14:00"
     assert data[0]["deadline"] is None
-    assert data[0]["name"] == "电磁场与微波技术"     # ensure_ascii=False
+    assert data[0]["name"] == "电磁场与微波技术"
 
 
 # ---------------------------------------------------------------- P0/P1 回归测试
@@ -570,48 +565,46 @@ def test_server_homework_detail_deadline_and_param_validation():
 
 
 def test_cli_color_safety_and_ansi_width():
-    """X3 & X4 回归：_c 容错空/未知样式；_w 剥离 ANSI + 组合字符；_hw_ls_lines 彩色对齐。"""
-    from xuexitong_mcp import cli as xcli
+    """验证样式容错、ANSI 与组合字符宽度计算，以及彩色表格列对齐。"""
+    from xuexitong_mcp import render
 
-    old = xcli._COLOR
-    xcli._COLOR = True
+    old = render._COLOR
+    render._COLOR = True
     try:
-        assert xcli._c("📁", "") == "📁"
-        assert xcli._c("test", "nonexistent") == "test"
-        colored = xcli._c("已过期", "red")
-        assert xcli._w(colored) == 6
-        amber = xcli._c("未提交", "yellow")
-        assert xcli._w(amber) == 6
-        assert xcli._w("e\u0301") == 1   # combining acute accent 宽度为 0
-        lines = xcli._hw_ls_lines({"items": [
+        assert render.c("📁", "") == "📁"
+        assert render.c("test", "nonexistent") == "test"
+        colored = render.c("已过期", "red")
+        assert render.w(colored) == 6
+        amber = render.c("未提交", "yellow")
+        assert render.w(amber) == 6
+        assert render.w("e\u0301") == 1
+        lines = render.hw_ls_lines({"items": [
             {"index": 1, "title": "实验一", "status": "已截止(未交)"},
             {"index": 2, "title": "实验二", "status": "已完成"},
         ]})
         assert not lines[1].endswith(" \033[0m")
-        assert xcli._w(lines[0]) <= 56
+        assert render.w(lines[0]) <= 56
         assert "已截止(未交)" in lines[1]
-        # 含 ANSI 着色时两行到状态前的显示列位置严格一致
-        assert xcli._w(lines[1][:lines[1].index("已截止(未交)")]) == \
-            xcli._w(lines[0][:lines[0].index("状态")])
+        assert render.w(lines[1][:lines[1].index("已截止(未交)")]) == \
+            render.w(lines[0][:lines[0].index("状态")])
     finally:
-        xcli._COLOR = old
+        render._COLOR = old
 
 
 def test_cli_xxt_home_week_and_materials_download():
-    """X9, X12, X14 回归：XXT_HOME 生效、cmd_week 错周次先验参、materials 显路径、download 跳过文件夹。"""
+    """回归：XXT_HOME 生效、cmd_week 错周次先验参、materials 显路径、download 跳过文件夹。"""
     import io
     import json as _json
     from contextlib import redirect_stdout, redirect_stderr
     from pathlib import Path
     from tempfile import TemporaryDirectory
     from unittest.mock import MagicMock, patch
-    from xuexitong_mcp import cli as xcli
+    from xuexitong_mcp import cli as xcli, render, schedule
 
-    # X9 & #15: XXT_HOME + 环境变量凭据被 cmd_status 识别
     with TemporaryDirectory() as tmp:
         env_patch = {"XXT_HOME": tmp, "CHAOXING_PHONE": "13800000000", "CHAOXING_PASSWORD": "pw"}
         with patch.dict(os.environ, env_patch, clear=False):
-            assert xcli._data_dir() == Path(tmp)
+            assert schedule.data_dir() == Path(tmp)
             buf = io.StringIO()
             args = xcli.build_parser().parse_args(["status", "--json"])
             with redirect_stdout(buf):
@@ -621,14 +614,12 @@ def test_cli_xxt_home_week_and_materials_download():
             assert info["root"] == tmp and info["xxt_home"] == tmp
             assert info["env_credentials"] is True
 
-    # X14: cmd_week week<=0 应先于登录返回退出码 1
     with patch.object(xcli, "_client", side_effect=AssertionError("不应触发登录")):
         err = io.StringIO()
         args = xcli.build_parser().parse_args(["week", "0"])
         with redirect_stderr(err):
             assert xcli.cmd_week(args) == 1
 
-    # X12: materials --find 展示完整 path 且彩色下遇 afolder 不崩
     fake_cli = MagicMock()
     fake_cli.ensure_login.return_value = MagicMock(ok=True)
     fake_cli.find_course.return_value = {"name": "数图"}
@@ -636,8 +627,8 @@ def test_cli_xxt_home_week_and_materials_download():
         {"type": "afolder", "name": "Lab", "path": "课件/Lab", "data_id": 10},
         {"type": "pdf", "name": "Lab1.pdf", "path": "课件/Lab/Lab1.pdf", "data_id": 11},
     ]
-    old = xcli._COLOR
-    xcli._COLOR = True
+    old = render._COLOR
+    render._COLOR = True
     try:
         buf = io.StringIO()
         args = xcli.build_parser().parse_args(["materials", "数图", "--find", "lab"])
@@ -646,7 +637,7 @@ def test_cli_xxt_home_week_and_materials_download():
         out = buf.getvalue()
         assert "课件/Lab/Lab1.pdf" in out and "课件/Lab" in out
     finally:
-        xcli._COLOR = old
+        render._COLOR = old
 
     # X12: download --find 跳过 afolder 且不分大小写匹配 path/name
     dl_calls = []

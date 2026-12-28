@@ -14,10 +14,10 @@ color(text, *styles) -> str，styles ∈ {bold, dim, red, green, yellow,
 cyan, gray}；传 None 时原样返回文本（纯文本渲染）。
 """
 
-import re
 import shutil
-import unicodedata
 from datetime import datetime, timedelta
+
+from .render import clip as _clip, w as _w
 
 TERMINAL_WIDTH = 100   # 7 列课表默认基准宽度（兼容单测与固定宽度调用）
 MIN_COL_WIDTH = 10     # 日列最小显示宽度
@@ -26,34 +26,6 @@ COL_GAP = 2            # 列间两空格（不画竖线框，清爽风格）
 DAY_COUNT = 7
 MIN_RAIL_ROWS = 3      # 时间轨最少行数（垫太高会产生无内容的空行尾巴）
 DAY_NAMES = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
-_ANSI_RE = re.compile(r"\033\[[0-9;]*m")
-
-
-def _char_width(ch: str) -> int:
-    if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me", "Cf"):
-        return 0
-    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
-
-
-def _w(s):
-    """显示宽度：剥离 ANSI 色码，东亚宽字符 2 / 组合字符 0 / 其他 1。"""
-    return sum(_char_width(ch) for ch in _ANSI_RE.sub("", str(s)))
-
-
-def _clip(s, width):
-    """按显示宽度截断加省略号，超长课名别把表格顶穿。"""
-    s = str(s)
-    if _w(s) <= width:
-        return s
-    out, used = [], 0
-    limit = max(0, width - 2)
-    for ch in s:
-        cw = _char_width(ch)
-        if used + cw > limit:
-            break
-        out.append(ch)
-        used += cw
-    return "".join(out) + "…"
 
 
 def _as_date(v):
