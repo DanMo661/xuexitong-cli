@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "xuexitong-cli"
-version = "2.1.0"
-description = "超星学习通只读命令行工具与 MCP Server，纯 Python 轻量跨平台，支持查课表、作业题干与模板下载、成绩统计、课件云盘与考试通知"
+version = "2.2.0"
+description = "接进 AI 的超星学习通命令行工具与 MCP Server，纯 Python 轻量跨平台，支持查课表、盯作业截止、下题干模板与课件、看成绩和进度"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
