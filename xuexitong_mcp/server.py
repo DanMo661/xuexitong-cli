@@ -48,7 +48,7 @@ except ImportError as _err_dep:
         f"装依赖：\"{sys.executable}\" -m pip install \"mcp>=1.2,<3\" requests pycryptodome beautifulsoup4"
     ) from None
 
-from . import __version__, term
+from . import __version__, schedule, term
 
 _INSTRUCTIONS = (
     "学习通(超星)工具集：今日课表/下一节课/全学期课表（含真实日期/导出 .ics 日历）、"
@@ -173,12 +173,11 @@ def get_profile() -> str:
 @mcp.tool()
 def get_status() -> str:
     """查询本机 xuexitong-cli 状态（数据目录/凭据来源/cookie 年龄/本地课表缓存与教学周），零网络。"""
-    from . import cli as _cli
-    root = _cli._data_dir()
+    root = schedule.data_dir()
     cfg = root / "config.json"
     ck = root / "session_cookies.json"
     env_cred = bool(os.environ.get("CHAOXING_PHONE") and os.environ.get("CHAOXING_PASSWORD"))
-    sc = _cli._cached_schedule()
+    sc = schedule.cached_schedule()
     lines = [
         f"数据目录: {root}",
         f"登录凭据: {'环境变量 + config.json' if (env_cred and cfg.exists()) else ('环境变量' if env_cred else ('config.json' if cfg.exists() else '缺失'))}",
@@ -189,8 +188,8 @@ def get_status() -> str:
     else:
         lines.append("会话 cookies: 无")
     if sc:
-        wk = _cli._current_week(sc, datetime.now().date())
-        ts = _cli._term_start(sc)
+        wk = schedule.current_week(sc, datetime.now().date())
+        ts = schedule.term_start(sc)
         lines.append(
             f"课表缓存: {len(sc.get('lessons') or [])} 节课 | 当前第 {wk} 周 | 学期始 {ts:%Y-%m-%d}"
             if ts else f"课表缓存: {len(sc.get('lessons') or [])} 节课 | 当前第 {wk} 周")
@@ -202,21 +201,20 @@ def get_status() -> str:
 @mcp.tool()
 def get_today_schedule() -> str:
     """查询今天的课程安排（含上课时间、教室、老师与进行中/未开始/已结束状态）。优先复用本地课表缓存。"""
-    from . import cli as _cli
-    sc = _cli._cached_schedule()
+    sc = schedule.cached_schedule()
     if sc is None:
         s = _client()
         lg = s.ensure_login()
         if not lg.ok:
             return lg.msg
         try:
-            sc = _cli._term_schedule(s)
+            sc = schedule.term_schedule(s)
         except Exception as e:
             return f"获取课表失败: {_fmt(e)}"
     now = datetime.now()
     today = now.date()
-    wk = _cli._current_week(sc, today)
-    rows = _cli._today_rows(sc)
+    wk = schedule.current_week(sc, today)
+    rows = schedule.today_rows(sc)
     wd = _WEEKDAYS[today.weekday()]
     lines = [f"{today:%Y-%m-%d} {wd} | 第 {wk} 教学周 | 共 {len(rows)} 节课"]
     for _, st, ed, name, loc, tea in rows:
@@ -232,19 +230,18 @@ def get_next_lesson(horizon_days: int = 14) -> str:
     """查询接下来 horizon_days 天内的下一节课（跨天跨周，含倒计时）。优先复用本地课表缓存。"""
     if int(horizon_days) < 1:
         return "参数错误：horizon_days 至少为 1"
-    from . import cli as _cli
-    sc = _cli._cached_schedule()
+    sc = schedule.cached_schedule()
     if sc is None:
         s = _client()
         lg = s.ensure_login()
         if not lg.ok:
             return lg.msg
         try:
-            sc = _cli._term_schedule(s)
+            sc = schedule.term_schedule(s)
         except Exception as e:
             return f"获取课表失败: {_fmt(e)}"
     now = datetime.now()
-    hit = _cli._next_lesson(sc, now, horizon_days=int(horizon_days))
+    hit = schedule.next_lesson(sc, now, horizon_days=int(horizon_days))
     if not hit:
         return f"未来 {int(horizon_days)} 天没有课。"
     off, st, ed, name, loc, tea = hit
@@ -252,7 +249,7 @@ def get_next_lesson(horizon_days: int = 14) -> str:
     mins = int((st - now).total_seconds() // 60)
     wd = _WEEKDAYS[st.weekday()]
     return (f"下一节课: {name}\n"
-            f"时间: {st:%Y-%m-%d} {wd} {st:%H:%M}-{ed:%H:%M}（{when}，还有 {_cli._fmt_countdown(mins)}）\n"
+            f"时间: {st:%Y-%m-%d} {wd} {st:%H:%M}-{ed:%H:%M}（{when}，还有 {schedule.fmt_countdown(mins)}）\n"
             f"地点/老师: {loc or '-'} / {tea or '-'}")
 
 
@@ -262,10 +259,9 @@ def get_daily_brief(offline: bool = False, horizon_days: int = 7, notice_limit: 
     offline=True 时只读本地课表缓存，零网络请求。"""
     if int(horizon_days) < 1 or int(notice_limit) < 0:
         return "参数错误：horizon_days 至少为 1，notice_limit 不能为负"
-    from . import cli as _cli
     now = datetime.now()
     today = now.date()
-    sc = _cli._cached_schedule()
+    sc = schedule.cached_schedule()
     s = None
     manual = None
     if not offline:
@@ -279,12 +275,12 @@ def get_daily_brief(offline: bool = False, horizon_days: int = 7, notice_limit: 
             return f"读取手选名单失败: {_fmt(e)}"
         if sc is None and not manual:
             try:
-                sc = _cli._term_schedule(s)
+                sc = schedule.term_schedule(s)
             except Exception:
                 sc = None
-    wk = _cli._current_week(sc, today) if sc else 0
-    today_rows = _cli._today_rows(sc) if sc else []
-    nxt = _cli._next_lesson(sc, now) if sc else None
+    wk = schedule.current_week(sc, today) if sc else 0
+    today_rows = schedule.today_rows(sc) if sc else []
+    nxt = schedule.next_lesson(sc, now) if sc else None
     lines = [f"学习通今日简报 | {today:%Y-%m-%d} {_WEEKDAYS[today.weekday()]}"
              + (f" | 第 {wk} 周" if wk else "")
              + ("（离线）" if offline else "")]
@@ -301,13 +297,13 @@ def get_daily_brief(offline: bool = False, horizon_days: int = 7, notice_limit: 
         off, st, ed, name, loc, tea = nxt
         when = "今天" if off == 0 else ("明天" if off == 1 else f"{off} 天后")
         mins = int((st - now).total_seconds() // 60)
-        lines.append(f"\n[下一节课] {name} {st:%H:%M}-{ed:%H:%M}（{when}，还有 {_cli._fmt_countdown(mins)}）")
+        lines.append(f"\n[下一节课] {name} {st:%H:%M}-{ed:%H:%M}（{when}，还有 {schedule.fmt_countdown(mins)}）")
     if not offline and s is not None:
         lines.append(f"\n[待交作业（含已过期，未来 {int(horizon_days)} 天窗）]")
         if sc is None and not manual:
             lines.append("（因课表未缓存，为避免扫全部历史课程已跳过作业扫描；请先调用 get_today_schedule 或运行 xxt refresh）")
         else:
-            only = manual or _cli._active_names(sc)
+            only = manual or schedule.active_names(sc)
             failed: list[str] = []
             try:
                 hw_rows = s.fetch_deadline_overview(horizon_days=int(horizon_days), only_courses=only, errors=failed)
@@ -516,12 +512,11 @@ def _overview_scope(s, current_term_only, course=""):
     manual = term.load(s)
     if manual or not current_term_only or course:
         return manual
-    from . import cli as _cli
-    sc = _cli._cached_schedule()
+    sc = schedule.cached_schedule()
     if sc is None:
         raise ValueError("本地尚无课表缓存，为避免误扫全部历史课程已停止；"
                          "请先用 list_term_courses 和 set_term_courses 手选，或运行 xxt refresh。")
-    return _cli._active_names(sc)
+    return schedule.active_names(sc)
 
 
 # ---------------------------------------------------------------- 资料
@@ -944,13 +939,12 @@ def list_exams(course: str = "", current_term_only: bool = False) -> str:
         return f"查询考试列表失败: {_fmt(e)}"
     start = None
     if current_term_only:
-        from . import cli as _cli
-        sc = _cli._cached_schedule()
+        sc = schedule.cached_schedule()
         if sc is None:
             return ("本地尚无课表缓存，无法按本学期过滤考试；"
                     "请先调用 get_today_schedule 或运行 xxt refresh 建立本学期缓存，"
                     "或传 current_term_only=False 查看全部考试。")
-        start = _cli._term_start(sc)
+        start = schedule.term_start(sc)
     kw = (course or "").strip().casefold()
     parsed = parse_exam_rows(raw_rows)
     if parsed or start or kw:

@@ -44,7 +44,7 @@ import sys
 import unicodedata
 from pathlib import Path
 
-from . import term
+from . import schedule, term
 
 # ---------------------------------------------------------------- 终端基础
 
@@ -152,9 +152,8 @@ def _client():
 
 
 def _data_dir() -> Path:
-    """统一数据目录（优先 XXT_HOME，与 ChaoxingClient 一致，不写 site-packages）。"""
-    from .client import resolve_data_dir
-    return resolve_data_dir()
+    """统一数据目录，委托 schedule.data_dir。"""
+    return schedule.data_dir()
 
 
 def _login_or_die(cli) -> None:
@@ -172,57 +171,15 @@ def _login_or_die(cli) -> None:
 
 def _cached_schedule(max_age_h: float | None = None,
                      path: Path | None = None) -> dict | None:
-    """本地课表缓存（全学期 + 节次表 + 学期锚点），零网络。
-
-    max_age_h 给定时要求 saved_at 距今不超龄；默认不设时效上限
-    （全学期缓存自带 firstWeekDate，教学周由日期动态推导）。
-    path 供单测注入临时 store.json。
-    """
-    store = path or (_data_dir() / "store.json")
-    try:
-        d = json.loads(store.read_text(encoding="utf-8"))
-        sc = d.get("schedule_cache") or {}
-        if not sc.get("lessons"):
-            return None
-    except Exception:
-        return None
-    if max_age_h is not None:
-        try:
-            saved = dt.datetime.fromisoformat(sc.get("saved_at"))
-        except (TypeError, ValueError):
-            return None
-        if (dt.datetime.now() - saved).total_seconds() > max_age_h * 3600:
-            return None
-    return sc
+    return schedule.cached_schedule(max_age_h=max_age_h, path=path)
 
 
 def _term_schedule(cli) -> dict:
-    """全学期课表：优先缓存，否则现场拉（冷启动 20+ 请求，十几秒）。
-
-    冷拉结果回写 store.json 的 schedule_cache，第二次起零网络；
-    RMW 只动这一个键，原子落盘，失败静默。
-    """
-    sc = _cached_schedule()
-    if sc is not None:
-        return sc
-    sc = cli.fetch_schedule_full()
-    try:
-        from .client import atomic_write_json
-        store = _data_dir() / "store.json"
-        d = json.loads(store.read_text(encoding="utf-8")) \
-            if store.exists() else {}
-        sc["saved_at"] = dt.datetime.now().isoformat(timespec="seconds")
-        d["schedule_cache"] = sc
-        atomic_write_json(store, d)
-    except Exception:
-        pass
-    return sc
+    return schedule.term_schedule(cli)
 
 
 def _active_names(sc: dict) -> set[str]:
-    # 空串是"任何课名都包含它"的通配符，必须剔除
-    return {n for n in ((l.get("name") or "").strip()
-                        for l in sc.get("lessons", [])) if n}
+    return schedule.active_names(sc)
 
 
 def _stderr(msg) -> None:
@@ -230,23 +187,11 @@ def _stderr(msg) -> None:
 
 
 def _term_start(sc: dict):
-    from .client import ms_to_date
-    fw = (sc.get("curriculum") or {}).get("firstWeekDate")
-    return ms_to_date(int(fw)) if fw else None
+    return schedule.term_start(sc)
 
 
 def _current_week(sc: dict, today: dt.date) -> int:
-    """由 firstWeekDate 推今天的教学周（缓存里的 realCurrentWeek 是存盘时
-    的值，缓存越周会错；日期推导永远对），异常时回退服务端周数。"""
-    from .client import ms_to_date
-    fw = (sc.get("curriculum") or {}).get("firstWeekDate")
-    if fw:
-        w = (today - ms_to_date(int(fw))).days // 7 + 1
-        maxw = int(sc.get("curriculum", {}).get("maxWeek") or 0)
-        if w >= 1 and (not maxw or w <= maxw):
-            return w
-    cur = sc.get("curriculum", {})
-    return int(cur.get("realCurrentWeek") or cur.get("currentWeek") or 0)
+    return schedule.current_week(sc, today)
 
 
 # ---------------------------------------------------------------- JSON 输出
@@ -487,28 +432,11 @@ def cmd_courses(a) -> int:
 
 
 def _lesson_times(sc: dict):
-    from .client import parse_section_times
-    return parse_section_times(
-        (sc.get("curriculum") or {}).get("lessonTimeConfigArray"))
+    return schedule.lesson_times(sc)
 
 
 def _day_rows(lessons, times, monday: dt.date):
-    """一周课程 → [(dayIdx, 开始时刻, 结束, 课名, 地点, 老师)]。"""
-    out = []
-    for l in lessons:
-        dow = int(l.get("dayOfWeek") or 1)
-        begin = int(l.get("beginNumber") or 1)
-        length = int(l.get("length") or 1)
-        if not 1 <= dow <= 7 or begin < 1 or begin > len(times):
-            continue
-        day = monday + dt.timedelta(days=dow - 1)
-        s = dt.datetime.combine(day, times[begin - 1][0])
-        e = dt.datetime.combine(
-            day, times[min(begin + length - 2, len(times) - 1)][1])
-        out.append((dow, s, e, l.get("name") or "?",
-                    l.get("location") or "", l.get("teacherName") or ""))
-    out.sort(key=lambda r: (r[0], r[1]))
-    return out
+    return schedule.day_rows(lessons, times, monday)
 
 
 def cmd_today(a) -> int:
@@ -561,59 +489,15 @@ def cmd_today(a) -> int:
 
 
 def _today_rows(sc: dict):
-    """今天的课行（_day_rows 同构），供 today/next 复用。"""
-    from .client import ms_to_date, expand_weeks
-    cur = sc.get("curriculum", {})
-    today = dt.date.today()
-    week = _current_week(sc, today)
-    lessons = [l for l in sc.get("lessons", [])
-               if not l.get("weeks") or week in expand_weeks(l["weeks"])]
-    fw = cur.get("firstWeekDate")
-    monday = ms_to_date(int(fw)) + dt.timedelta(days=(week - 1) * 7) if fw \
-        else today - dt.timedelta(days=today.weekday())
-    times = _lesson_times(sc)
-    return [r for r in _day_rows(lessons, times, monday)
-            if r[1].date() == today]
+    return schedule.today_rows(sc)
 
 
 def _fmt_countdown(minutes: int) -> str:
-    """分钟数 → 人话倒计时（89→"1 小时 29 分"）。"""
-    if minutes < 60:
-        return f"{minutes} 分钟"
-    if minutes < 1440:
-        h, m = divmod(minutes, 60)
-        return f"{h} 小时 {m} 分" if m else f"{h} 小时"
-    d, m = divmod(minutes, 1440)
-    h = m // 60
-    return f"{d} 天 {h} 小时" if h else f"{d} 天"
+    return schedule.fmt_countdown(minutes)
 
 
 def _next_lesson(sc: dict, now: dt.datetime, horizon_days: int = 14):
-    """从现在起 14 天内的下一节课（跨天跨周；全学期缓存零网络）。
-
-    返回 (days_ahead, start, end, name, location, teacher) 或 None。
-    """
-    from .client import ms_to_date, expand_weeks
-    cur = sc.get("curriculum", {})
-    today = now.date()
-    base_week = _current_week(sc, today)
-    if base_week < 1:
-        return None
-    fw = cur.get("firstWeekDate")
-    times = _lesson_times(sc)
-    for off in range(0, horizon_days + 1):
-        day = today + dt.timedelta(days=off)
-        week = base_week + (off + today.weekday()) // 7
-        monday = ms_to_date(int(fw)) + dt.timedelta(days=(week - 1) * 7) \
-            if fw else day - dt.timedelta(days=day.weekday())
-        lessons = [l for l in sc.get("lessons", [])
-                   if not l.get("weeks") or week in expand_weeks(l["weeks"])]
-        rows = [r for r in _day_rows(lessons, times, monday)
-                if r[1].date() == day and r[1] > now]
-        if rows:
-            _, s, e, name, loc, tea = rows[0]
-            return off, s, e, name, loc, tea
-    return None
+    return schedule.next_lesson(sc, now, horizon_days=horizon_days)
 
 
 def cmd_next(a) -> int:

@@ -391,7 +391,7 @@ def test_parse_student_id_course_notices_wrong_and_safe_int():
 def test_mcp_current_term_only_guard_and_new_unlocked_tools():
     """验证缺缓存时 current_term_only=True 不静默扫全历史，且 3 个新解锁工具工作正常。"""
     from unittest.mock import Mock, patch
-    from xuexitong_mcp import cli as xxt, server
+    from xuexitong_mcp import schedule, server
 
     fake = Mock()
     fake.ensure_login.return_value = Mock(ok=True, msg="ok")
@@ -408,7 +408,7 @@ def test_mcp_current_term_only_guard_and_new_unlocked_tools():
     with TemporaryDirectory() as tmp, \
          patch.dict(os.environ, {"XXT_ALLOW_DIRS": tmp}, clear=False), \
          patch.object(server, "_client", return_value=fake), \
-         patch.object(xxt, "_cached_schedule", return_value=None), \
+         patch.object(schedule, "cached_schedule", return_value=None), \
          patch.object(server.term, "load", return_value=None):
         msg = server.get_homework_deadlines(current_term_only=True)
         assert "本地尚无课表缓存" in msg
@@ -421,6 +421,20 @@ def test_mcp_current_term_only_guard_and_new_unlocked_tools():
         assert "明早实验课" in server.list_course_notices("数字信号")
         assert "采样定理" in server.list_wrong_questions("数字信号")
         assert "/tmp/a.pdf" in server.download_pan_file("100", str(Path(tmp).resolve()))
+
+
+def test_server_decoupled_from_cli():
+    """架构约束：MCP 层 server.py 不应再反向导入 cli.py。"""
+    import ast
+    from pathlib import Path
+    server_src = (Path(__file__).resolve().parents[1] / "xuexitong_mcp" / "server.py").read_text(encoding="utf-8")
+    tree = ast.parse(server_src)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            assert node.module != "cli", "server.py 不应 from cli 导入"
+            assert all(alias.name != "cli" for alias in node.names), "server.py 不应导入 cli"
+        elif isinstance(node, ast.Import):
+            assert all(alias.name != "xuexitong_mcp.cli" for alias in node.names)
 
 
 if __name__ == "__main__":

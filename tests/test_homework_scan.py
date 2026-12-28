@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from xuexitong_mcp import cli, server
+from xuexitong_mcp import cli, schedule, server
 from xuexitong_mcp.client import ChaoxingClient, URL_STUMIDDLE, URL_WORKLIST
 from xuexitong_mcp.homework_scan import ScanPaused, LIST_TTL, DETAIL_TTL, UNKNOWN_TTL
 
@@ -196,7 +196,7 @@ class ScanTest(unittest.TestCase):
         self.assertFalse(json.loads(out.getvalue())["complete"])
         self.calls.clear()
         with patch.object(server, "_client", return_value=self.c), \
-                patch.object(cli, "_cached_schedule", return_value={"lessons": []}):
+                patch.object(schedule, "cached_schedule", return_value={"lessons": []}):
             self.assertIn("已暂停", server.get_homework_deadlines(refresh=True))
             self.assertFalse(self.calls)
             self.replies.clear()
@@ -247,9 +247,9 @@ class ScanTest(unittest.TestCase):
         self.replies["menu1"] = (429, "", "")
         sc = {"lessons": [{"name": "课1"}]}
         with patch.object(server, "_client", return_value=self.c), \
-                patch.object(cli, "_cached_schedule", return_value=sc), \
-                patch.object(cli, "_next_lesson", return_value=None), \
-                patch.object(cli, "_today_rows", return_value=[]):
+                patch.object(schedule, "cached_schedule", return_value=sc), \
+                patch.object(schedule, "next_lesson", return_value=None), \
+                patch.object(schedule, "today_rows", return_value=[]):
             self.assertIn("已暂停", server.get_daily_brief())
             self.c.fetch_notices.assert_not_called()
 

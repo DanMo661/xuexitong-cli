@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from xuexitong_mcp import cli, server, term
+from xuexitong_mcp import cli, schedule, server, term
 from xuexitong_mcp.client import ChaoxingClient
 
 
@@ -37,8 +37,8 @@ class TermTest(unittest.TestCase):
         c.fetch_chapters = Mock(return_value={"progress": (1, 3)})
         for module in (cli, server):
             stack.enter_context(patch.object(module, "_client", return_value=c))
-        self.cache = stack.enter_context(patch.object(cli, "_cached_schedule", return_value=None))
-        self.schedule = stack.enter_context(patch.object(cli, "_term_schedule",
+        self.cache = stack.enter_context(patch.object(schedule, "cached_schedule", return_value=None))
+        self.schedule = stack.enter_context(patch.object(schedule, "term_schedule",
                                                       side_effect=AssertionError("不应拉取整学期课表")))
 
     def command(self, *args):

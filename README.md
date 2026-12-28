@@ -378,6 +378,7 @@ base 页：姓名（`aria-label="账号：X"`）、学校（`#siteName` title）
 xuexitong_mcp/
 ├── client.py          # 接口层：会话 / 登录 / 重试 / 原子写盘 / 页面解析（返回结构化数据）
 ├── server.py          # MCP 工具层
+├── schedule.py        # 课表缓存与日程计算公共层（CLI 与 MCP 共用）
 ├── term.py            # 本账号手选名单与课程范围筛选
 ├── questions.py       # 题目预览、题图校验与读取
 ├── attachments.py     # 教师作业附件识别与安全下载

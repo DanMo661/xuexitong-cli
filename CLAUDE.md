@@ -10,6 +10,7 @@
 ```
 xuexitong_mcp/
   client.py        # 协议层（成熟，勿大改）：登录/课表/作业/资料/通知/进度 + 原子写盘/数据目录解析
+  schedule.py      # 课表缓存与日程计算公共层，CLI 与 MCP 平级复用
   questions.py     # 作业题目预览、HTML 清洗与题图校验读取
   attachments.py   # 教师作业附件识别与安全下载
   grades.py        # 单课已批阅作业成绩与得分率分页统计
