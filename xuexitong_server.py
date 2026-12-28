@@ -21,6 +21,7 @@ r"""直接运行入口（兼容旧 MCP 配置写法）。
     list_materials         课程资料区（支持文件夹下钻）
     find_materials         资料区按关键词递归搜索
     download_material      下载资料文件（流式写盘）
+    get_homework_grades    单门课已公布的作业成绩与得分率
     list_homework          课程作业列表（含提交状态与进度）
     get_homework_detail    单份作业详情（题量/满分/作答起止时间/得分）
     get_homework_questions 预览作业题干、选项和题图
