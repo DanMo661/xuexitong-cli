@@ -41,7 +41,7 @@ def needs_verification(soup):
                           re.sub(r"\s+", "", text)))
 
 
-def parse_questions(html):
+def parse_questions(html, attachments=None):
     """只收集可见题干和选项，图片按出现顺序编号。"""
     soup = visible_page(html)
     if needs_verification(soup) or (soup.title and re.search(r"验证|登录", soup.title.get_text())):
@@ -52,11 +52,15 @@ def parse_questions(html):
             continue
         classes = node.get("class", [])
         # aiArea 和 aiAreaContent 也包裹已交作业的教师题干。
-        if (node.name in {"script", "style", "template", "noscript", "input", "textarea",
-                          "select", "button", "iframe", "svg", "object", "embed"}
+        is_attachment = node.name == "iframe" and "attach-iframe" in classes
+        if ((node.name == "iframe" and not is_attachment)
+                or node.name in {"script", "style", "template", "noscript", "input", "textarea",
+                                 "select", "button", "svg", "object", "embed"}
                 or any(re.search("answer|analysis|score|explain|feedback|draft|editor|eidtDiv|aiArea", k, re.I)
                        for k in classes if k not in ("aiArea", "aiAreaContent"))):
             node.decompose()
+        elif is_attachment:
+            node.clear()
 
     sources = []
 
@@ -75,8 +79,14 @@ def parse_questions(html):
             ".mark_name, .question-title, .Zy_TItle, .questionStem, .stem")
         if stem is None and set(block.get("class", [])) & {"mark_name", "question-title"}:
             stem = block
+        choices = block.select(".num_option, .option-content, .optionContent")
+        if attachments is not None:
+            from .attachments import collect
+            for part in [stem, *choices]:
+                if part is not None:
+                    collect(part, number, attachments)
         text = content(stem)
-        options = [content(opt) for opt in block.select(".num_option, .option-content, .optionContent")]
+        options = [content(opt) for opt in choices]
         items.append({"number": number, "stem": text, "options": options})
     return items, sources
 
@@ -142,8 +152,15 @@ def read_picture(url, remaining):
                 raise PreviewError("题图格式异常或不完整。")
 
 
-def preview(client, course, index, title="", include_images=False, clazzid=""):
+def preview(client, course, index, title="", include_images=False, clazzid="", *,
+            attachment_ref="", save_dir=""):
     """仅允许读取作业列表中的详情入口，禁止进入作答和重做页面。"""
+    from .attachments import describe, save_one
+    if attachment_ref or save_dir:
+        if not (title.strip() and save_dir and re.fullmatch("[a-f0-9]{24}", attachment_ref)):
+            raise PreviewError("下载时请提供原样作业标题、附件引用和保存目录。")
+        if include_images:
+            raise PreviewError("请分开获取题图与附件。")
     course = (course or "").strip()
     clazzid = str(clazzid or "").strip()
     if (not course and not clazzid) or index < 1:
@@ -184,10 +201,14 @@ def preview(client, course, index, title="", include_images=False, clazzid=""):
                         continue
             if r.status_code != 200:
                 raise PreviewError(f"预览返回 HTTP {r.status_code}，已停止，未跟随跳转。")
-            items, sources = parse_questions(r.text)
+            entries_found = []
+            items, sources = parse_questions(r.text, entries_found)
             break
     result = {"title": clean(entry["title"]), "status": clean(entry["status"]), "index": index,
               "items": items, "imageCount": len(sources)}
+    result["attachments"] = describe(entries_found, matches[0], entry["title"])
+    if attachment_ref:
+        result["download"] = save_one(result["attachments"], entries_found, attachment_ref, save_dir)
     if not items:
         result["warning"] = "预览未提供完整题干，未进入作答页。"
     elif any(not q["stem"] for q in items):

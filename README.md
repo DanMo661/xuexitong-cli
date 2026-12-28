@@ -6,7 +6,7 @@
 
 全部接口均经真实账号实测验证（2026-09 ～ 2026-10）。
 
-## 工具列表（28 个）
+## MCP 工具列表
 
 | 工具 | 功能 | 关键参数 |
 |---|---|---|
@@ -28,6 +28,7 @@
 | `list_homework` | 课程作业列表（序号/名称/提交状态/完成进度） | `course`, `clazzid?` |
 | `get_homework_detail` | 单份作业详情（题量/满分/作答起止时间/得分） | `course`, `index`, `clazzid?` |
 | `get_homework_questions` | 预览题干、选项和题图 | `course`, `index`, `title?`, `include_images?`, `clazzid?` |
+| `download_homework_attachment` | 按预览引用下载一份教师附件 | `course`, `index`, `title`, `ref`, `save_dir`, `clazzid?` |
 | `get_homework_deadlines` | 未交作业截止看板（支持按需刷新及验证后续查） | `course?`, `horizon_days?`, `current_term_only?`, `refresh?`, `resume?` |
 | `list_course_activities` | 课堂活动记录（签到/随堂测验/投票/抢答与参与状态） | `course`, `ongoing_only?`, `clazzid?` |
 | `list_course_notices` | 课程公告与课程介绍弹窗 | `course`, `clazzid?` |
@@ -175,6 +176,7 @@ xxt hw-ls 数字信号处理         # 单门课的作业列表（同名多班�
 xxt hw-info 数字信号处理 2     # 单份作业详情（题量/满分/作答起止/得分）
 xxt hw-questions 数字信号处理 2 --json  # 只看题干、选项及图片占位
 xxt hw-questions 数字信号处理 2 --title "练习二" --images ./figures  # 核对标题并保存题图
+xxt hw-questions 数字信号处理 2 --title "练习二" --attachment REF --save-dir ./templates
 xxt active 数字信号处理 [--ongoing]  # 课堂活动记录（签到/随堂测验/投票/抢答）
 xxt course-notice 数字信号处理       # 课程公告与课程介绍弹窗
 xxt wrong 数字信号处理 [--kw 关键词]  # 课程错题集
@@ -239,6 +241,12 @@ MCP 先用 `list_term_courses`，按用户选择调用 `set_term_courses(indices
 - 续查可复用 15 分钟内已完成的课程。中断的课程会重新获取列表，并按作业身份复用已核实的详情。再次遇到限制仍会停止。简报中断后也通过作业看板续查。
 - `hw --json` 正常时仍返回数组。中断时退出码为 3，返回含 `stopped`、`complete=false` 和部分 `items` 的对象。缓存命中时 `url` 为空，需要本次签名链接时可强制刷新。
 - 缓存位于数据目录的 `homework_cache/`，按账号隔离。SQLite 文件明文保存未交作业标题、状态、截止时间、时间戳和摘要，不保存登录凭据、签名链接、题干或答案。请妥善保护数据目录。不能核实账号时停止扫描。
+
+### 查看教师附件与下载模板
+
+先用 `hw-questions --json` 或 MCP 的 `get_homework_questions` 查看 `attachments`。仅在用户需要时把可下载项的 `ref` 代入上例的 REF，或调用 `download_homework_attachment`。下载前会重新核对作业标题和附件引用。MCP 要求保存目录为允许范围内的绝对路径。
+
+仅读取预览题干和选项中能识别的文件，不进入作答页。动态 iframe 只有文件名时仅列出名称，不执行脚本或根据 objectid 拼接地址。仅支持 `d0.cldisk.com/download/…` 的 HTTPS 直链，单次一份、上限 20 MiB，支持 PDF、常用 Office 文档、ZIP、PNG、JPEG。不发送登录 Cookie，不跟随跳转，重名自动编号。文件头检查无法排除宏、恶意压缩包或伪装文件，程序不会自动打开、运行或解压。
 
 ## 会话与安全设计
 
@@ -358,7 +366,7 @@ base 页：姓名（`aria-label="账号：X"`）、学校（`#siteName` title）
 ```
 xuexitong_mcp/
 ├── client.py          # 接口层：会话 / 登录 / 重试 / 原子写盘 / 页面解析（返回结构化数据）
-├── server.py          # MCP 工具层：28 个工具
+├── server.py          # MCP 工具层
 ├── term.py            # 本账号手选名单与课程范围筛选
 ├── questions.py       # 题目预览、题图校验与读取
 ├── homework_scan.py   # 作业看板缓存、暂停与断点续查

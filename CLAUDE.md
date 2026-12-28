@@ -14,7 +14,7 @@ xuexitong_mcp/
   cli.py         # 命令行 xxt（查询 + 资料下载 + 管道自动 JSON）
   weekgrid.py    # 终端课表网格纯函数（自适应终端宽度 + CJK/ANSI 对齐）
   term.py        # 本地手选名单，按账号隔离并按课程和班级编号筛选
-  server.py      # MCP 服务器（28 工具），依赖 client / questions / term
+  server.py      # MCP 服务器与工具注册
 tests/
   run_tests.py   # 协议层 + 下载 + MCP 核心单测入口（自动串跑全部子测试）
   test_cli.py    # CLI 解析与渲染纯函数单测
