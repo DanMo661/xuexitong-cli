@@ -1,21 +1,28 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "xuexitong-cli"
 version = "2.1.0"
-description = "超星学习通只读命令行 CLI 与 MCP Server，纯 Python 轻量跨平台：课表日历、作业截止与题干附件预览、成绩统计、资料与云盘下载、通知及进度"
+description = "超星学习通只读命令行工具与 MCP Server，纯 Python 轻量跨平台，支持查课表、作业题干与模板下载、成绩统计、课件云盘与考试通知"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Wu Jiale" }]
-keywords = ["chaoxing", "xuexitong", "mcp", "cli", "model-context-protocol"]
+keywords = [
+    "chaoxing",
+    "xuexitong",
+    "mcp",
+    "cli",
+    "model-context-protocol",
+    "education",
+]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Education",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
@@ -24,6 +31,7 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Topic :: Education",
+    "Topic :: Utilities",
 ]
 dependencies = [
     "mcp>=1.2.0,<3",
@@ -33,12 +41,20 @@ dependencies = [
 ]
 
 [project.scripts]
-xuexitong-mcp = "xuexitong_mcp.server:main"
-xuexitong-cli = "xuexitong_mcp.cli:main"
 xxt = "xuexitong_mcp.cli:main"
+xuexitong-cli = "xuexitong_mcp.cli:main"
+xuexitong-mcp = "xuexitong_mcp.server:main"
 
 [project.urls]
 Homepage = "https://github.com/DanMo661/xuexitong-cli"
+Repository = "https://github.com/DanMo661/xuexitong-cli"
+Issues = "https://github.com/DanMo661/xuexitong-cli/issues"
+Releases = "https://github.com/DanMo661/xuexitong-cli/releases"
 
 [tool.setuptools]
-packages = ["xuexitong_mcp"]
+include-package-data = false
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["xuexitong_mcp*"]
+exclude = ["tests*"]

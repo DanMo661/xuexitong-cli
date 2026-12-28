@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }} / Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        include:
+          - os: windows-latest
+            python-version: "3.12"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install package in editable mode
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - name: Run unit tests
+        env:
+          PYTHONUTF8: "1"
+        run: python tests/run_tests.py
+
+  build:
+    name: Build & Wheel Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build frontend
+        run: python -m pip install --upgrade pip build
+
+      - name: Build sdist and wheel
+        run: python -m build --outdir dist
+
+      - name: Inspect wheel and sdist contents
+        run: |
+          python - <<'EOF'
+          import pathlib, tarfile, zipfile
+
+          dist = pathlib.Path("dist")
+          wheels = list(dist.glob("*.whl"))
+          sdists = list(dist.glob("*.tar.gz"))
+          assert len(wheels) == 1, f"Expected 1 wheel, got {wheels}"
+          assert len(sdists) == 1, f"Expected 1 sdist, got {sdists}"
+
+          with zipfile.ZipFile(wheels[0]) as zf:
+              whl_files = sorted(zf.namelist())
+          print("Wheel files:", whl_files)
+          for f in whl_files:
+              assert f.startswith("xuexitong_mcp/") or ".dist-info/" in f, f"Unexpected wheel entry: {f}"
+              assert not f.startswith("tests/"), f"tests/ leaked into wheel: {f}"
+              assert "config.json" not in f and "session_cookies.json" not in f and "store.json" not in f, f
+
+          with tarfile.open(sdists[0], "r:gz") as tf:
+              sdist_files = sorted(m.name for m in tf.getmembers() if m.isfile())
+          print("Sdist files:", sdist_files)
+          forbidden = ("config.json", "session_cookies.json", "store.json", "homework_cache", "term_courses", "/tests/")
+          for f in sdist_files:
+              assert not any(bad in f for bad in forbidden), f"Unexpected sdist entry: {f}"
+          EOF
+
+      - name: Smoke test installed wheel in isolated venv
+        run: |
+          python -m venv /tmp/smoke-venv
+          /tmp/smoke-venv/bin/pip install --upgrade pip
+          /tmp/smoke-venv/bin/pip install dist/*.whl
+          cd /tmp
+          /tmp/smoke-venv/bin/xxt --version
+          /tmp/smoke-venv/bin/xuexitong-cli --version
+          /tmp/smoke-venv/bin/xxt --help > /dev/null
+          /tmp/smoke-venv/bin/python -c "import xuexitong_mcp, xuexitong_mcp.server; assert hasattr(xuexitong_mcp.server, 'main')"
