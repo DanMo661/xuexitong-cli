@@ -9,20 +9,24 @@
 
 ```
 xuexitong_mcp/
-  client.py      # 协议层（成熟，勿大改）：登录/课表/作业/资料/通知/进度 + 原子写盘/数据目录解析
-  questions.py   # 作业题目预览、HTML 清洗与题图校验读取
-  attachments.py # 教师作业附件识别与安全下载
-  grades.py      # 单课已批阅作业成绩与得分率分页统计
-  cli.py         # 命令行 xxt（查询 + 资料下载 + 管道自动 JSON）
-  weekgrid.py    # 终端课表网格纯函数（自适应终端宽度 + CJK/ANSI 对齐）
-  term.py        # 本地手选名单，按账号隔离并按课程和班级编号筛选
-  server.py      # MCP 服务器与工具注册
+  client.py        # 协议层（成熟，勿大改）：登录/课表/作业/资料/通知/进度 + 原子写盘/数据目录解析
+  questions.py     # 作业题目预览、HTML 清洗与题图校验读取
+  attachments.py   # 教师作业附件识别与安全下载
+  grades.py        # 单课已批阅作业成绩与得分率分页统计
+  homework_scan.py # 作业截止看板增量缓存、验证暂停与断点续查
+  cli.py           # 命令行 xxt（查询 + 资料下载 + 管道自动 JSON）
+  weekgrid.py      # 终端课表网格纯函数（自适应终端宽度 + CJK/ANSI 对齐）
+  term.py          # 本地手选名单，按账号隔离并按课程和班级编号筛选
+  server.py        # MCP 服务器与工具注册
 tests/
-  run_tests.py   # 协议层 + 下载 + MCP 核心单测入口（自动串跑全部子测试）
-  test_cli.py    # CLI 解析与渲染纯函数单测
-  test_weekgrid.py   # 终端课表网格单测
-  test_questions.py  # 作业题目预览与题图安全单测
-  test_term.py   # 名单管理与查询范围测试
+  run_tests.py          # 协议层 + 下载 + 安全 + MCP 核心单测入口（自动串跑全部子测试）
+  test_cli.py           # CLI 解析与渲染纯函数单测
+  test_weekgrid.py      # 终端课表网格单测
+  test_questions.py     # 作业题目预览与题图安全单测
+  test_attachments.py   # 教师作业附件识别与安全下载单测
+  test_grades.py        # 单课作业成绩与得分率单测
+  test_term.py          # 名单管理与查询范围测试
+  test_homework_scan.py # 作业增量缓存与暂停续查测试
 ```
 
 ## 硬约束
@@ -38,4 +42,4 @@ tests/
 
 ## 验证
 
-- `python tests/run_tests.py`：全量离线单测（协议 / CLI / weekgrid / questions，保持全绿）。
+- `python tests/run_tests.py`：全量离线单测，覆盖协议、CLI、课表网格、题目附件、成绩统计、手选名单与增量缓存，保持全绿。

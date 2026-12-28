@@ -1640,7 +1640,8 @@ def _cli_version() -> str:
         from importlib.metadata import version
         return version("xuexitong-cli")
     except Exception:
-        return "2.0.0"
+        from . import __version__
+        return __version__
 
 
 def build_parser() -> argparse.ArgumentParser:

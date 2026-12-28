@@ -1,10 +1,10 @@
 # xuexitong-cli
 
-> 曾用名 `chaoxing-mcp` → `Xuexitong-mcp`（GitHub 旧地址自动重定向，Python 包名保持 `xuexitong_mcp` 不变）。
+> 曾用名 `chaoxing-mcp` → `Xuexitong-mcp`，GitHub 旧地址自动重定向，Python 包名保持 `xuexitong_mcp` 不变。
 
-学习通（超星）**命令行 `xxt` + MCP Server** —— 课表（含 .ics 日历导出）、作业截止与题目预览、考试、章节任务点、通知、资料下载、云盘。终端党用 `xxt`，agent 党接 MCP（ZCode / Claude Desktop / Cursor / Cline 等），纯 Python 轻量跨平台。
+超星学习通只读命令行 `xxt` 与 MCP Server，纯 Python 轻量跨平台。终端使用 `xxt` 直接查课与下载，Agent 通过 MCP 接入 Claude Desktop、Cursor、Cline、ZCode 等客户端。覆盖课表与 `.ics` 日历导出、作业截止看板与增量缓存、题目题图与教师附件预览下载、单课已批阅成绩与得分率、无课表手选本学期课程、考试、章节任务点、通知、课程资料与个人云盘下载。
 
-全部接口均经真实账号实测验证（2026-09 ～ 2026-10）。
+本工具坚持只读与本地落地边界，只负责查询数据与把题目、附件、日历保存到本地，不提供线上作答或自动提交功能，从根源上防止 AI 误交半成品并降低平台风控。全部核心接口均经真实账号实测验证，覆盖 2026-09 至 2026-12。
 
 ## MCP 工具列表
 
@@ -260,10 +260,11 @@ MCP 先用 `list_term_courses`，按用户选择调用 `set_term_courses(indices
 
 ## 会话与安全设计
 
-- `config.json`（凭据）与 `session_cookies.json`（登录态）均在 `.gitignore` 中排除，**绝不入库**。
-- cookie 持久化跨进程复用，失效自动重登；登录态探测结果缓存 5 分钟，减少每工具一次的探测请求。
-- 网络层带指数退避重试（429/502/503/504）；下载走流式写盘，大文件不占内存；服务器文件名经安全化处理（防路径穿越）。
-- 下载资料时保留已有文件。例如目录中已有 `讲义.pdf`，新文件会保存为 `讲义 (1).pdf`，再次重名时编号递增。
+- **只读与防误交**：所有查询与预览均拒进作答页，不提供线上自动提交，避免误操作或网页提示注入导致误交作业。
+- **凭据隔离**：`config.json`、`session_cookies.json`、`store.json`、`term_courses/`、`homework_cache/` 均在 `.gitignore` 中排除，绝不入库；Cookie 持久化保留 `domain`、`path`、`secure` 属性并在支持的系统上收紧至 `0o600`，失效后自动重登，登录态探测缓存 5 分钟。
+- **MCP 写入目录边界**：`export_schedule_ics`、`download_material`、`download_pan_file`、`download_homework_attachment` 仅允许写入允许根目录内的绝对路径，默认包含数据目录、`~/Downloads`、`~/Documents`、`~/Desktop`，并屏蔽 `.ssh`、`.gnupg`、`.git`、`Startup`、`Start Menu` 等敏感子目录；如需自定义允许目录，可设置环境变量 `XXT_ALLOW_DIRS`，多个目录用系统路径分隔符分隔。
+- **链接校验与流式下载**：作业详情链接限定 `https://*.chaoxing.com`；资料与云盘下载逐跳校验 HTTPS 与公网地址，仅在 `chaoxing.com`、`cldisk.com` 域携带主会话 Cookie；教师附件与题图走无 Cookie、无跳转独立会话；下载全程流式写盘并清理非法文件名、路径穿越与双向控制符，异常中断自动删除残缺文件。
+- **防覆盖落盘**：下载重名文件时自动编号保留已有文件，例如已有 `讲义.pdf` 时新文件保存为 `讲义 (1).pdf`。
 
 ## 注意事项
 
