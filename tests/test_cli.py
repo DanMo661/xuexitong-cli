@@ -423,18 +423,57 @@ def test_mcp_current_term_only_guard_and_new_unlocked_tools():
         assert "/tmp/a.pdf" in server.download_pan_file("100", str(Path(tmp).resolve()))
 
 
-def test_server_decoupled_from_cli():
-    """架构约束：MCP 层 server.py 不应再反向导入 cli.py。"""
+def _imported_local_modules(path) -> set[str]:
+    """收集包内文件通过 AST 导入的本地模块名。"""
     import ast
-    from pathlib import Path
-    server_src = (Path(__file__).resolve().parents[1] / "xuexitong_mcp" / "server.py").read_text(encoding="utf-8")
-    tree = ast.parse(server_src)
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    found: set[str] = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            assert node.module != "cli", "server.py 不应 from cli 导入"
-            assert all(alias.name != "cli" for alias in node.names), "server.py 不应导入 cli"
-        elif isinstance(node, ast.Import):
-            assert all(alias.name != "xuexitong_mcp.cli" for alias in node.names)
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in ("cli", "server"):
+                    found.add(alias.name)
+                elif alias.name.startswith("xuexitong_mcp."):
+                    found.add(alias.name.split(".")[1])
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if node.level > 0:
+                if mod:
+                    found.add(mod.split(".")[0])
+                else:
+                    found.update(alias.name for alias in node.names)
+            elif mod == "xuexitong_mcp":
+                found.update(alias.name for alias in node.names)
+            elif mod.startswith("xuexitong_mcp."):
+                found.add(mod.split(".")[1])
+            elif mod in ("cli", "server"):
+                found.add(mod)
+    return found
+
+
+def test_server_decoupled_from_cli():
+    """架构约束：server.py 与 cli.py 互不导入。"""
+    from pathlib import Path
+    pkg_dir = Path(__file__).resolve().parents[1] / "xuexitong_mcp"
+    assert "cli" not in _imported_local_modules(pkg_dir / "server.py"), "server.py 不应导入 cli"
+    assert "server" not in _imported_local_modules(pkg_dir / "cli.py"), "cli.py 不应导入 server"
+
+
+def test_shared_modules_import_direction():
+    """架构约束：所有公共模块不得反向导入 cli 或 server。"""
+    from pathlib import Path
+    pkg_dir = Path(__file__).resolve().parents[1] / "xuexitong_mcp"
+    excluded = {"__init__.py", "__main__.py", "cli.py", "server.py"}
+    shared = sorted(p for p in pkg_dir.glob("*.py") if p.name not in excluded)
+    names = {p.name for p in shared}
+    for required in ("client.py", "schedule.py", "overview.py", "term.py",
+                     "homework_scan.py", "grades.py", "attachments.py",
+                     "questions.py", "weekgrid.py"):
+        assert required in names, f"缺少公共模块 {required}"
+    for path in shared:
+        imported = _imported_local_modules(path)
+        assert "cli" not in imported, f"{path.name} 不得反向导入 cli"
+        assert "server" not in imported, f"{path.name} 不得反向导入 server"
 
 
 if __name__ == "__main__":

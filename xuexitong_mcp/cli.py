@@ -44,7 +44,7 @@ import sys
 import unicodedata
 from pathlib import Path
 
-from . import schedule, term
+from . import overview, schedule, term
 
 # ---------------------------------------------------------------- 终端基础
 
@@ -178,6 +178,16 @@ def _term_schedule(cli) -> dict:
     return schedule.term_schedule(cli)
 
 
+def _load_schedule() -> dict:
+    """优先读取本地课表缓存，未命中时再登录并拉取全学期课表。"""
+    sc = _cached_schedule()
+    if sc is None:
+        cli = _client()
+        _login_or_die(cli)
+        sc = _term_schedule(cli)
+    return sc
+
+
 def _active_names(sc: dict) -> set[str]:
     return schedule.active_names(sc)
 
@@ -237,7 +247,6 @@ def cmd_login(a) -> int:
 
 def cmd_refresh(a) -> int:
     """强制重新拉取全学期课表并写入本地 store.json 缓存。"""
-    from .client import atomic_write_json
     cli = _client()
     _login_or_die(cli)
     cli._sched_full_cache = None
@@ -250,16 +259,7 @@ def cmd_refresh(a) -> int:
             return 1
         _stderr(msg)
         return 1
-    store = _data_dir() / "store.json"
-    d = {}
-    if store.exists():
-        try:
-            d = json.loads(store.read_text(encoding="utf-8"))
-        except Exception:
-            d = {}
-    sc["saved_at"] = dt.datetime.now().isoformat(timespec="seconds")
-    d["schedule_cache"] = sc
-    atomic_write_json(store, d)
+    store = schedule.save_schedule_cache(sc)
     week = _current_week(sc, dt.date.today())
     ts = _term_start(sc)
     info = {
@@ -301,35 +301,8 @@ def cmd_whoami(a) -> int:
 
 
 def cmd_status(a) -> int:
-    """本机状态一览：默认零网络（缓存年龄/凭据配置/学期锚点）。"""
-    root = _data_dir()
-    xxt_home = os.environ.get("XXT_HOME") or ""
-    env_cred = bool(os.environ.get("CHAOXING_PHONE")
-                    and os.environ.get("CHAOXING_PASSWORD"))
-    cfg_path = root / "config.json"
-    sc = _cached_schedule()
-    info: dict = {
-        "root": str(root),
-        "xxt_home": xxt_home or None,
-        "config_path": str(cfg_path),
-        "config": cfg_path.exists(),
-        "env_credentials": env_cred,
-    }
-    ck = root / "session_cookies.json"
-    info["cookies"] = ck.exists()
-    if ck.exists():
-        try:
-            info["cookies_age_h"] = round(
-                (dt.datetime.now() - dt.datetime.fromtimestamp(ck.stat().st_mtime)).total_seconds() / 3600, 1)
-        except OSError:
-            pass
-    if sc:
-        today = dt.date.today()
-        info["schedule_cache"] = sc.get("saved_at")
-        info["week"] = _current_week(sc, today)
-        ts = _term_start(sc)
-        info["term_start"] = f"{ts:%Y-%m-%d}" if ts else None
-        info["lessons"] = len(sc.get("lessons") or [])
+    """本机状态一览：默认零网络，检查缓存年龄、凭据配置与学期锚点。"""
+    info = overview.local_status()
     if a.probe:
         cli = _client()
         r = cli.ensure_login()
@@ -340,6 +313,10 @@ def cmd_status(a) -> int:
     if a.json:
         _print_json(info)
         return 0
+    root = info["root"]
+    xxt_home = info["xxt_home"] or ""
+    env_cred = info["env_credentials"]
+    cfg_path = info["config_path"]
     print(_c("xuexitong-cli 状态", "bold"))
     dir_s = f"{root}" + (_c("  [XXT_HOME]", "cyan") if xxt_home else "")
     print(_row(["数据目录", dir_s], [18, 56]))
@@ -356,7 +333,7 @@ def cmd_status(a) -> int:
     if info.get("cookies"):
         ck_s = f"存在（{info.get('cookies_age_h', '?')} 小时前保存）"
     print(_row(["会话 cookies", ck_s], [18, 56]))
-    if sc:
+    if "lessons" in info:
         print(_row(["课表缓存", f"{info.get('lessons', 0)} 节课，存于 {info.get('schedule_cache')}"], [18, 56]))
         print(_row(["当前教学周", f"第 {info.get('week', '?')} 周（学期始 {info.get('term_start')}）"], [18, 56]))
     else:
@@ -440,14 +417,8 @@ def _day_rows(lessons, times, monday: dt.date):
 
 
 def cmd_today(a) -> int:
-    sc = _cached_schedule()
-    if sc is None:   # 首次无缓存时拉取全学期并回写 store.json，后续零网络
-        cli = _client()
-        _login_or_die(cli)
-        sc = _term_schedule(cli)
+    sc = _load_schedule()
     today = dt.date.today()
-    # 全学期缓存按日期推教学周（realCurrentWeek 是存盘时的值会过期）；
-    # 单周回退格式在 _current_week 内部回退到服务端周数
     week = _current_week(sc, today)
     rows = _today_rows(sc)
     if a.json:
@@ -455,7 +426,7 @@ def cmd_today(a) -> int:
         _print_json([
             {"start": _jdt(s), "end": _jdt(e), "name": name,
              "location": loc, "teacher": tea,
-             "state": "进行中" if s <= now <= e else ("已结束" if e < now else "未开始")}
+             "state": schedule.lesson_state(s, e, now)}
             for _, s, e, name, loc, tea in rows])
         return 0
     wd = "一二三四五六日"[today.weekday()]
@@ -501,11 +472,7 @@ def _next_lesson(sc: dict, now: dt.datetime, horizon_days: int = 14):
 
 
 def cmd_next(a) -> int:
-    sc = _cached_schedule()
-    if sc is None:
-        cli = _client()
-        _login_or_die(cli)
-        sc = _term_schedule(cli)
+    sc = _load_schedule()
     now = dt.datetime.now()
     hit = _next_lesson(sc, now)
     if a.json:
@@ -521,7 +488,7 @@ def cmd_next(a) -> int:
         print(_c("未来两周没有课（假期/课表未排）✓", "green"))
         return 0
     off, s, e, name, loc, tea = hit
-    when = "今天" if off == 0 else ("明天" if off == 1 else f"{off} 天后")
+    when = schedule.relative_day_label(off)
     wd = "一二三四五六日"[s.weekday()]
     line = (f"{_c(name, 'bold')}  {s:%H:%M}-{e:%H:%M}"
             f"（{when} 周{wd} {s:%m/%d}）")
@@ -535,19 +502,12 @@ def cmd_next(a) -> int:
 
 
 def cmd_week(a) -> int:
-    # 参数校验先于登录探测与缓存读取：错周次绝不触发网络请求
+    # 参数校验先于登录探测与缓存读取，错周次不触发网络请求
     if a.week is not None and a.week < 1:
         _stderr("周数从 1 开始")
         return 1
-    # 缓存命中就不发登录探测（today/next 同款零网络路径）
-    sc = _cached_schedule()
-    if sc is None:
-        cli = _client()
-        _login_or_die(cli)
-        sc = _term_schedule(cli)   # 冷拉并回写缓存
+    sc = _load_schedule()
     cur = sc.get("curriculum", {})
-    from .client import ms_to_date
-    # 缺省周与 today/next 同哲学：日期推导，不吃存盘时的 realCurrentWeek 旧值
     today = dt.date.today()
     cur_week = _current_week(sc, today) or 1
     week = a.week or cur_week
@@ -555,15 +515,7 @@ def cmd_week(a) -> int:
     if maxw and a.week is not None and a.week > maxw:
         _stderr(f"这个学期只有 {maxw} 周（当前第 {cur_week} 周）")
         return 1
-    fw = cur.get("firstWeekDate")
-    monday = ms_to_date(int(fw)) + dt.timedelta(days=(week - 1) * 7) if fw \
-        else dt.date.today() - dt.timedelta(days=dt.date.today().weekday())
-    times = _lesson_times(sc)
-    # 周课过滤：合并课表 lessons 带 weeks 串才过滤，单周格式原样用
-    from .client import expand_weeks
-    lessons = [l for l in sc.get("lessons", [])
-               if not l.get("weeks") or week in expand_weeks(l["weeks"])]
-    rows = _day_rows(lessons, times, monday)
+    monday, rows = schedule.week_rows(sc, week, ref_date=today)
     if a.json:
         _print_json([
             {"date": f"{s:%Y-%m-%d}", "start": f"{s:%H:%M}", "end": f"{e:%H:%M}",
@@ -597,9 +549,7 @@ def cmd_week(a) -> int:
 
 
 def cmd_hw(a) -> int:
-    from .homework_scan import ScanPaused
     if a.course is not None and not a.course.strip():
-        # 空串若静默放行=意图收窄却被扩成全学期逐课扫描；先于登录探测
         _stderr("--course 关键词不能为空")
         return 1
     days = getattr(a, "days", 90)
@@ -608,35 +558,27 @@ def cmd_hw(a) -> int:
         return 1
     cli = _client()
     _login_or_die(cli)
-    scope = None if a.all_courses else term.load(cli) or _active_names(_term_schedule(cli))
-    if a.course and isinstance(scope, set):
-        # --course 下推到 only_courses：只扫匹配的课，别为看一门课付全学期
-        # 的逐课作业请求
-        kw = a.course.casefold()
-        matched = {n for n in scope if kw in n.casefold()}
-        if not matched:
-            _stderr(f"本学期课表里没有包含「{a.course}」的课"
-                    f"（--all-courses 可看全部课）")
-            return 1
-        scope = matched
-    failed: list[str] = []
-    paused = None
     try:
-        rows = cli.fetch_deadline_overview(
-            course=a.course if isinstance(scope, term.ManualTerm) else None,
-            horizon_days=days, only_courses=scope, errors=failed,
-            refresh=a.refresh, resume=a.resume)
-    except ScanPaused as exc:
-        paused, rows = str(exc), exc.rows
+        res = overview.query_homework_deadlines(
+            cli,
+            course=a.course or "",
+            horizon_days=days,
+            current_term_only=not a.all_courses,
+            refresh=a.refresh,
+            resume=a.resume,
+            allow_schedule_fetch=True,
+            pushdown_course=True,
+        )
+    except ValueError as exc:
+        _stderr(str(exc))
+        return 1
+    rows, failed, paused = res["rows"], res["failed"], res["paused"]
+    if paused:
         _stderr(paused)
     if failed:
-        # 拉取失败的课静默跳过=假阴性（用户以为没作业实则拉不到）——必须亮出来
         _stderr("⚠ 这些课的作业没拉到（可能未开放作业功能）："
                 + "、".join(_clip(n, 18) for n in failed[:6])
                 + (f" 等 {len(failed)} 门" if len(failed) > 6 else ""))
-    if a.course:
-        kw = a.course.casefold()
-        rows = [r for r in rows if kw in str(r["course"]).casefold()]
     if a.json:
         items = [
             {"course": r["course"], "title": r["title"], "status": r["status"],
@@ -898,16 +840,14 @@ def cmd_hw_info(a) -> int:
 def cmd_exam(a) -> int:
     cli = _client()
     _login_or_die(cli)
-    from .client import parse_exam_rows
-    rows = parse_exam_rows(cli.fetch_exams())
-    sc = _cached_schedule()
-    start = _term_start(sc) if sc else None
-    if start and not a.all:
-        rows = [r for r in rows if r["start"].date() >= start]
-    course_kw = (getattr(a, "course", "") or "").strip()
-    if course_kw:
-        kw = course_kw.casefold()
-        rows = [r for r in rows if kw in r["name"].casefold()]
+    res = overview.query_exams(
+        cli,
+        course=getattr(a, "course", "") or "",
+        current_term_only=not a.all,
+        require_cache=False,
+    )
+    rows = res["items"]
+    start = res["term_start"]
     if a.json:
         _print_json([
             {"name": r["name"], "start": _jdt(r["start"]), "end": _jdt(r["end"]),
@@ -958,21 +898,24 @@ def cmd_notice(a) -> int:
     if a.limit < 1:   # 纯参数校验先于登录探测
         _stderr("--limit 至少为 1")
         return 1
-    limit = min(a.limit, 100)
     att_type = (getattr(a, "type", "") or "").strip()
-    from .client import parse_notice_attachments, strip_tags
     cli = _client()
     _login_or_die(cli)
-    items = cli.fetch_notices(limit=limit, unread_only=a.unread,
-                              keyword=a.kw or "", attachment_type=att_type)
+    items = overview.query_notices(
+        cli,
+        limit=a.limit,
+        unread_only=a.unread,
+        keyword=a.kw or "",
+        attachment_type=att_type,
+    )
     if a.json:
         _print_json([
-            {"title": (it.get("title") or "").strip(),
-             "sender": it.get("createrName") or it.get("sender") or "",
-             "time": _notice_time(it),
-             "unread": str(it.get("isread", "1")) == "0",
-             "content": strip_tags(it.get("content") or ""),
-             "attachments": parse_notice_attachments(it.get("attachment"))}
+            {"title": it["title"],
+             "sender": it["sender"],
+             "time": it["time"],
+             "unread": it["unread"],
+             "content": it["content"],
+             "attachments": it["attachments"]}
             for it in items])
         return 0
     if not items:
@@ -984,22 +927,19 @@ def cmd_notice(a) -> int:
         print(_c(f"没有{what}通知", "green"))
         return 0
     for it in items:
-        unread = str(it.get("isread", "1")) == "0"
-        head = _c("●", "cyan") if unread else _c("·", "gray")
-        title = (it.get("title") or "").strip()
-        sender = it.get("createrName") or it.get("sender") or ""
-        atts = parse_notice_attachments(it.get("attachment"))
+        head = _c("●", "cyan") if it["unread"] else _c("·", "gray")
+        atts = it["attachments"]
         att_tag = ""
         if atts:
             kinds = ",".join(dict.fromkeys(x["kind"] for x in atts))
             att_tag = " " + _c(f"[{kinds}]", "yellow")
-        print(f"{head} {title}{att_tag}")
-        print(_c(f"   {sender} · {_notice_time(it)}", "dim"))
+        print(f"{head} {it['title']}{att_tag}")
+        print(_c(f"   {it['sender']} · {it['time']}", "dim"))
         for att in atts:
             if att.get("title"):
                 print(_c(f"   📎 [{att['kind']}] {att['title']}", "dim"))
         if a.full:
-            body = strip_tags(it.get("content") or "").strip()
+            body = it["content"].strip()
             if body:
                 print(f"   {body}")
                 print()
@@ -1009,36 +949,26 @@ def cmd_notice(a) -> int:
 def cmd_progress(a) -> int:
     cli = _client()
     _login_or_die(cli)
-    scope = None if a.all_courses else term.load(cli) or _active_names(_term_schedule(cli))
-    rows = cli.fetch_progress_overview(only_courses=scope)
-    # 同课两班去重：total 优先（10/10 已完成的班不该压掉 3/20 还差 17 个的班，
-    # 旧键序 done 优先会让这门课从待办看板整个消失）
-    best: dict[str, dict] = {}
-    for r in rows:
-        old = best.get(r["course"])
-        if old is None or ((r.get("total") or -1), (r.get("done") or -1)) > \
-                ((old.get("total") or -1), (old.get("done") or -1)):
-            best[r["course"]] = r
-    failed = [(n, r) for n, r in best.items() if r.get("done") is None]
+    res = overview.query_progress_overview(
+        cli,
+        current_term_only=not a.all_courses,
+        allow_schedule_fetch=True,
+        include_completed=bool(getattr(a, "all", False)),
+    )
+    failed = res["failed"]
     if failed:
         _stderr("⚠ 以下课程进度未拉到："
-                + "、".join(_clip(n, 18) for n, _ in failed[:6])
+                + "、".join(_clip(r["course"], 18) for r in failed[:6])
                 + (f" 等 {len(failed)} 门" if len(failed) > 6 else ""))
-    show_all = bool(getattr(a, "all", False))
-    if show_all:
-        todo = [(n, r) for n, r in best.items() if r.get("done") is not None]
-    else:
-        todo = [(n, r) for n, r in best.items()
-                if r.get("total") and r["total"] > (r.get("done") or 0)]
-    todo.sort(key=lambda x: -((x[1].get("total") or 0) - (x[1].get("done") or 0)))
+    todo = res["items"]
     if a.json:
         _print_json([
-            {"course": name, "done": r.get("done") or 0, "total": r.get("total") or 0,
+            {"course": r["course"], "done": r.get("done") or 0, "total": r.get("total") or 0,
              "left": max(0, (r.get("total") or 0) - (r.get("done") or 0))}
-            for name, r in todo])
+            for r in todo])
         return 0
     if not todo:
-        if failed and not any(r.get("done") is not None for r in best.values()):
+        if failed and res["ok_count"] == 0:
             print(_c("未能获取任何课程的任务点进度（请检查网络或上方失败列表）", "yellow"))
             return 1
         if failed:
@@ -1046,13 +976,13 @@ def cmd_progress(a) -> int:
             return 0
         print(_c("任务点全部完成 ✓", "green"))
         return 0
-    for name, r in todo:
+    for r in todo:
         done, total = r.get("done") or 0, r.get("total") or 0
         left = max(0, total - done)
         bar = _progress_bar(done, max(1, total), width=14, fill_style="green")
         tail = (_c("已完成 ✓", "green") if left == 0
                 else _c(f"差 {left} 个", "yellow" if left < 5 else "red"))
-        print(f"{_pad(_clip(name, 28), 30)} {bar} {_pad(f'{done}/{total}', 7, right=False)} {tail}")
+        print(f"{_pad(_clip(r['course'], 28), 30)} {bar} {_pad(f'{done}/{total}', 7, right=False)} {tail}")
     return 0
 
 
@@ -1355,51 +1285,43 @@ def cmd_pan_dl(a) -> int:
 
 
 def cmd_digest(a) -> int:
-    """每日简报：今日课表 + 下一节课 + 近期截止作业 + 最新通知（--offline 零网络）。"""
-    from .homework_scan import ScanPaused
+    """每日简报：汇总今日课表、下一节课、近期截止作业与最新通知。"""
     if a.days < 1 or a.notices < 0:
         _stderr("--days 至少为 1，--notices 不能为负")
         return 1
-    now = dt.datetime.now()
-    today = now.date()
-    sc = _cached_schedule()
     cli = None
-    manual = None
     if not a.offline:
         cli = _client()
         _login_or_die(cli)
-        manual = term.load(cli)
-        if sc is None and not manual:
-            sc = _term_schedule(cli)
-    week = _current_week(sc, today) if sc else 0
-    today_rows = _today_rows(sc) if sc else []
-    nxt = _next_lesson(sc, now) if sc else None
+    brief = overview.build_daily_brief(
+        cli,
+        offline=bool(a.offline),
+        horizon_days=a.days,
+        notice_limit=a.notices,
+        abort_on_manual_hw_error=True,
+    )
+    if brief["hw_paused"]:
+        _stderr(brief["hw_paused"])
+        if a.json:
+            _print_json({"stopped": brief["hw_paused"], "complete": False})
+        return 3
+    if brief["hw_error"] is not None:
+        _stderr(f"⚠ 作业截止拉取失败：{brief['hw_error']}")
+        if brief["manual"]:
+            return 1
+    if brief["notice_error"] is not None:
+        _stderr(f"⚠ 通知拉取失败：{brief['notice_error']}")
 
-    hw_rows: list[dict] = []
-    hw_failed: list[str] = []
-    notices: list[dict] = []
-    if not a.offline:
-        names = manual or _active_names(sc or {})
-        try:
-            hw_rows = cli.fetch_deadline_overview(
-                horizon_days=a.days, only_courses=names, errors=hw_failed)
-        except ScanPaused as exc:
-            _stderr(str(exc))
-            if a.json:
-                _print_json({"stopped": str(exc), "complete": False})
-            return 3
-        except Exception as e:
-            _stderr(f"⚠ 作业截止拉取失败：{e}")
-            if manual:
-                return 1
-        if a.notices > 0:
-            try:
-                notices = cli.fetch_notices(limit=min(a.notices, 50))
-            except Exception as e:
-                _stderr(f"⚠ 通知拉取失败：{e}")
+    now = brief["now"]
+    today = brief["today"]
+    week = brief["week"]
+    today_rows = brief["today_rows"]
+    nxt = brief["next_lesson"]
+    hw_rows = brief["hw_rows"]
+    hw_failed = brief["hw_failed"]
+    notices = brief["notices"]
 
     if a.json:
-        from .client import parse_notice_attachments, strip_tags
         _print_json({
             "date": f"{today:%Y-%m-%d}",
             "week": week,
@@ -1407,7 +1329,7 @@ def cmd_digest(a) -> int:
             "today": [
                 {"start": _jdt(s), "end": _jdt(e), "name": name,
                  "location": loc, "teacher": tea,
-                 "state": "进行中" if s <= now <= e else ("已结束" if e < now else "未开始")}
+                 "state": schedule.lesson_state(s, e, now)}
                 for _, s, e, name, loc, tea in today_rows],
             "next": (None if not nxt else {
                 "name": nxt[3], "start": _jdt(nxt[1]), "end": _jdt(nxt[2]),
@@ -1419,12 +1341,12 @@ def cmd_digest(a) -> int:
                 for r in hw_rows],
             "deadline_errors": hw_failed,
             "notices": [
-                {"title": (it.get("title") or "").strip(),
-                 "sender": it.get("createrName") or "",
-                 "time": _notice_time(it),
-                 "unread": str(it.get("isread", "1")) == "0",
-                 "summary": strip_tags(it.get("content") or "")[:120],
-                 "attachments": parse_notice_attachments(it.get("attachment"))}
+                {"title": it["title"],
+                 "sender": it["sender"],
+                 "time": it["time"],
+                 "unread": it["unread"],
+                 "summary": it["content"][:120],
+                 "attachments": it["attachments"]}
                 for it in notices],
         })
         return 0
@@ -1435,19 +1357,20 @@ def cmd_digest(a) -> int:
           _c((f"第 {week} 周" if week else "无课表缓存") + mode_tag, "cyan"))
 
     print(_c("\n[今日课表]", "bold"))
-    if not sc:
+    if not brief["has_schedule"]:
         print(_c("  无本地课表缓存（运行 xxt refresh 同步）", "dim"))
     elif not today_rows:
         print(_c("  今天没有课 ✓", "green"))
     else:
         for _, s, e, name, loc, tea in today_rows:
-            st = (_c("进行中", "green") if s <= now <= e
-                  else (_c("已结束", "gray") if e < now else _c("未开始", "dim")))
+            state = schedule.lesson_state(s, e, now)
+            st = (_c(state, "green") if state == "进行中"
+                  else (_c(state, "gray") if state == "已结束" else _c(state, "dim")))
             print(f"  {s:%H:%M}-{e:%H:%M}  {_clip(name, 26)}  {_clip(loc, 14)}  {st}")
 
     if nxt:
         off, s, e, name, loc, tea = nxt
-        when = "今天" if off == 0 else ("明天" if off == 1 else f"{off} 天后")
+        when = schedule.relative_day_label(off)
         mins = int((s - now).total_seconds() // 60)
         print(_c("\n[下一节课]", "bold"),
               f"{name} {s:%H:%M}-{e:%H:%M}（{when} · 还有 {_fmt_countdown(mins)}）")
@@ -1471,9 +1394,9 @@ def cmd_digest(a) -> int:
             if not notices:
                 print(_c("  暂无通知", "dim"))
             for it in notices:
-                mark = _c("●", "cyan") if str(it.get("isread", "1")) == "0" else _c("·", "gray")
-                print(f"  {mark} {_clip((it.get('title') or '').strip(), 42)}  "
-                      + _c(f"{_notice_time(it)}", "dim"))
+                mark = _c("●", "cyan") if it["unread"] else _c("·", "gray")
+                print(f"  {mark} {_clip(it['title'], 42)}  "
+                      + _c(f"{it['time']}", "dim"))
     return 0
 
 
@@ -1499,14 +1422,9 @@ def cmd_pan(a) -> int:
 
 
 def cmd_ics(a) -> int:
-    # 直接用 client.build_ics + 课表缓存：import server 会连带 FastMCP
-    # （CLI 零依赖承诺），且缓存命中时省 20+ 请求（含登录探测）
+    # 直接用 client.build_ics 与课表缓存，命中缓存时省去登录探测与逐周拉取
     from .client import build_ics
-    sc = _cached_schedule()
-    if sc is None:
-        cli = _client()
-        _login_or_die(cli)
-        sc = _term_schedule(cli)
+    sc = _load_schedule()
     ics = build_ics(sc.get("lessons", []), sc.get("curriculum", {}),
                     cal_name=f"课表-{sc.get('curriculum', {}).get('schoolYear', '')}")
     path = Path(a.output).resolve()

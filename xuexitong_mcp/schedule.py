@@ -35,6 +35,22 @@ def cached_schedule(max_age_h: float | None = None,
     return sc
 
 
+def save_schedule_cache(sc: dict, path: Path | None = None) -> Path:
+    """将全学期课表原子写入本地 store.json，保留文件内其他键。"""
+    from .client import atomic_write_json
+    store = path or (data_dir() / "store.json")
+    data = {}
+    if store.exists():
+        try:
+            data = json.loads(store.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+    sc["saved_at"] = dt.datetime.now().isoformat(timespec="seconds")
+    data["schedule_cache"] = sc
+    atomic_write_json(store, data)
+    return store
+
+
 def term_schedule(cli) -> dict:
     """获取全学期课表，优先命中本地缓存，未命中时在线拉取并原子回写 store.json。"""
     sc = cached_schedule()
@@ -42,13 +58,7 @@ def term_schedule(cli) -> dict:
         return sc
     sc = cli.fetch_schedule_full()
     try:
-        from .client import atomic_write_json
-        store = data_dir() / "store.json"
-        d = json.loads(store.read_text(encoding="utf-8")) \
-            if store.exists() else {}
-        sc["saved_at"] = dt.datetime.now().isoformat(timespec="seconds")
-        d["schedule_cache"] = sc
-        atomic_write_json(store, d)
+        save_schedule_cache(sc)
     except Exception:
         pass
     return sc
@@ -106,20 +116,45 @@ def day_rows(lessons, times, monday: dt.date):
     return out
 
 
-def today_rows(sc: dict):
-    """返回今天的课程安排行，与 day_rows 结构一致。"""
-    from .client import ms_to_date, expand_weeks
+def week_rows(sc: dict, week: int, ref_date: dt.date | None = None,
+              times=None) -> tuple[dt.date, list]:
+    """展开指定教学周的课表行，返回该周周一日期和按时间排序的课程列表。"""
+    from .client import expand_weeks, ms_to_date
     cur = sc.get("curriculum", {})
-    today = dt.date.today()
-    week = current_week(sc, today)
+    fw = cur.get("firstWeekDate")
+    anchor = ref_date or dt.date.today()
+    monday = (ms_to_date(int(fw)) + dt.timedelta(days=(week - 1) * 7)
+              if fw else anchor - dt.timedelta(days=anchor.weekday()))
     lessons = [l for l in sc.get("lessons", [])
                if not l.get("weeks") or week in expand_weeks(l["weeks"])]
-    fw = cur.get("firstWeekDate")
-    monday = ms_to_date(int(fw)) + dt.timedelta(days=(week - 1) * 7) if fw \
-        else today - dt.timedelta(days=today.weekday())
-    times = lesson_times(sc)
-    return [r for r in day_rows(lessons, times, monday)
-            if r[1].date() == today]
+    slots = lesson_times(sc) if times is None else times
+    return monday, day_rows(lessons, slots, monday)
+
+
+def today_rows(sc: dict):
+    """返回今天的课程安排行，与 day_rows 结构一致。"""
+    today = dt.date.today()
+    week = current_week(sc, today)
+    _, rows = week_rows(sc, week, ref_date=today)
+    return [r for r in rows if r[1].date() == today]
+
+
+def lesson_state(start: dt.datetime, end: dt.datetime, now: dt.datetime) -> str:
+    """根据当前时刻判断单节课处于进行中、已结束或未开始状态。"""
+    if start <= now <= end:
+        return "进行中"
+    if end < now:
+        return "已结束"
+    return "未开始"
+
+
+def relative_day_label(days_ahead: int) -> str:
+    """将距离今天的天数转为中文相对日期文本。"""
+    if days_ahead == 0:
+        return "今天"
+    if days_ahead == 1:
+        return "明天"
+    return f"{days_ahead} 天后"
 
 
 def fmt_countdown(minutes: int) -> str:
@@ -136,23 +171,16 @@ def fmt_countdown(minutes: int) -> str:
 
 def next_lesson(sc: dict, now: dt.datetime, horizon_days: int = 14):
     """查找接下来 horizon_days 天内的下一节课，跨天跨周零网络。"""
-    from .client import ms_to_date, expand_weeks
-    cur = sc.get("curriculum", {})
     today = now.date()
     base_week = current_week(sc, today)
     if base_week < 1:
         return None
-    fw = cur.get("firstWeekDate")
     times = lesson_times(sc)
     for off in range(0, horizon_days + 1):
         day = today + dt.timedelta(days=off)
         week = base_week + (off + today.weekday()) // 7
-        monday = ms_to_date(int(fw)) + dt.timedelta(days=(week - 1) * 7) \
-            if fw else day - dt.timedelta(days=day.weekday())
-        lessons = [l for l in sc.get("lessons", [])
-                   if not l.get("weeks") or week in expand_weeks(l["weeks"])]
-        rows = [r for r in day_rows(lessons, times, monday)
-                if r[1].date() == day and r[1] > now]
+        _, all_rows = week_rows(sc, week, ref_date=day, times=times)
+        rows = [r for r in all_rows if r[1].date() == day and r[1] > now]
         if rows:
             _, s, e, name, loc, tea = rows[0]
             return off, s, e, name, loc, tea
