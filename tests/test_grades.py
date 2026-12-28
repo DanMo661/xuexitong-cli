@@ -127,6 +127,15 @@ class GradesTest(unittest.TestCase):
         if isinstance(blocks, tuple):
             blocks = blocks[0]
         self.assertEqual(json.loads(blocks[0].text), row)
+        fake = Mock()
+        fake.ensure_login.side_effect = AssertionError("非法参数不应触发登录")
+        with patch.object(server, "_client", return_value=fake):
+            self.assertIn("参数错误", server.get_homework_grades("", limit=10))
+            self.assertIn("参数错误", server.get_homework_grades("测试课", offset=-1))
+            self.assertIn("参数错误", server.get_homework_grades("测试课", limit=31))
+        with patch.object(cli, "_client", side_effect=AssertionError("非法分页不应触发登录")):
+            a = cli.build_parser().parse_args(["hw-grades", "测试课", "--limit", "0"])
+            self.assertEqual(a.fn(a), 1)
 
 
 if __name__ == "__main__":

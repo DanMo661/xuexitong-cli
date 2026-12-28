@@ -379,6 +379,8 @@ xuexitong_mcp/
 ├── server.py          # MCP 工具层
 ├── term.py            # 本账号手选名单与课程范围筛选
 ├── questions.py       # 题目预览、题图校验与读取
+├── attachments.py     # 教师作业附件识别与安全下载
+├── grades.py          # 单课已批阅作业成绩与得分率分页统计
 ├── homework_scan.py   # 作业看板缓存、暂停与断点续查
 ├── cli.py             # 命令行 xxt（查询 + 资料下载 + 管道自动 JSON）
 ├── weekgrid.py        # 终端课表网格渲染纯函数（自适应终端宽度 + CJK/ANSI 对齐）

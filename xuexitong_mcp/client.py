@@ -1303,12 +1303,14 @@ class ChaoxingClient:
             html,
         )
         # 开启互评的课程会为每份作业额外插入 /work/eval-list 入口，不计入作业总数
-        items = [
-            (unquote(u), t.strip(), s.strip())
-            for u, t, s in raw_items
-            if "/work/eval-list" not in unquote(u)
-        ]
-        m_page = re.search(r"\bpageNum\s*:\s*(\d+)", html)
+        items = []
+        for u, t, s in raw_items:
+            raw_u = unquote(u)
+            if "/work/eval-list" in urlsplit(raw_u).path:
+                continue
+            items.append((raw_u, t.strip(), s.strip()))
+        scripts = "\n".join(re.findall(r"<script[\s\S]*?</script>", html, re.I))
+        m_page = re.search(r"\bpageNum\s*:\s*(\d+)", scripts)
         total_pages = max(1, int(m_page.group(1))) if m_page else 1
         return progress, items, total_pages
 
@@ -1346,6 +1348,8 @@ class ChaoxingClient:
             if "没有此页面访问权限" in p_html:
                 raise RuntimeError("作业页签名校验失败（动态 enc），请稍后重试")
             _, p_items, _ = self._parse_worklist_page(p_html)
+            if not p_items:
+                break
             items.extend(p_items)
         if (progress and len(items) != progress[1]) or (
                 not items and not progress and not re.search(r"暂无(?:相关|任何)?作业|没有作业", strip_tags(html))):

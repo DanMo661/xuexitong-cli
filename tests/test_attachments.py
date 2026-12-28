@@ -70,6 +70,7 @@ class AttachmentsTest(unittest.TestCase):
         original.write_bytes(b"original")
         self.page.text = PAGE.replace("secret", "changed-signature")
         out = self.save()["download"]
+        self.assertEqual(out["name"], "模板 (1).pdf")
         self.assertEqual(Path(out["path"]).read_bytes(), PDF)
         self.assertEqual(original.read_bytes(), b"original")
         self.assertFalse(self.session.trust_env)
@@ -138,6 +139,20 @@ class AttachmentsTest(unittest.TestCase):
         if isinstance(blocks, tuple):
             blocks = blocks[0]
         self.assertEqual(json.loads(blocks[0].text)["bytes"], len(PDF))
+
+    def test_cleaned_title_roundtrip_and_param_order(self):
+        self.client.fetch_homework.return_value = {"items": [
+            dict(title="练习 https://evil.test/x", status="未交", url="https://mooc1.chaoxing.com/mooc-ans/mooc2/work/task")]}
+        previewed, _ = questions.preview(self.client, "示例课", 1)
+        ref = previewed["attachments"][0]["ref"]
+        saved = questions.preview(self.client, "示例课", 1, previewed["title"],
+                                  attachment_ref=ref, save_dir=self.root)[0]
+        self.assertEqual(saved["download"]["bytes"], len(PDF))
+        fake = Mock()
+        fake.ensure_login.side_effect = AssertionError("非法参数不应触发登录")
+        with patch.object(server, "_client", return_value=fake):
+            self.assertIn("参数错误", server.download_homework_attachment("示例课", 0, "练习", ref, str(self.root)))
+            self.assertIn("参数错误", server.download_homework_attachment("示例课", 1, "练习", "bad", str(self.root)))
 
 
 if __name__ == "__main__":

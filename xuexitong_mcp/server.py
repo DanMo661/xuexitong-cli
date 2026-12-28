@@ -619,6 +619,10 @@ def get_homework_grades(course: str, clazzid: str = "", offset: int = 0, limit: 
     pageSummary 只统计当页可核实的作业，跨页须合计分子分母，不能当作课程总评。遇 stopped 立即停止。
     """
     from .grades import GradeError, overview
+    if not (course or "").strip() and not (clazzid or "").strip():
+        return "参数错误：请提供课名或班号。"
+    if int(offset) < 0 or not 1 <= int(limit) <= 30:
+        return "参数错误：offset 必须非负，limit 须为 1 到 30。"
     client = _client()
     login_result = client.ensure_login()
     if not login_result.ok:
@@ -744,8 +748,10 @@ def download_homework_attachment(course: str, index: int, title: str, ref: str,
                                  save_dir: str, clazzid: str = "") -> str:
     """仅按用户明确要求下载 get_homework_questions 中的一个教师附件。核对原样标题和 ref，不自动打开。"""
     from .questions import PreviewError, preview
-    if not ref or not title.strip():
-        return "请先预览并提供作业标题和附件引用。"
+    if int(index) < 1 or (not (course or "").strip() and not (clazzid or "").strip()):
+        return "参数错误：请提供课程名（或 clazzid）和从 1 开始的作业序号。"
+    if not re.fullmatch(r"[a-f0-9]{24}", ref or "") or not (title or "").strip():
+        return "参数错误：请先预览并提供作业标题和有效的附件引用。"
     try:
         directory = _validate_save_dir(save_dir)
     except ValueError as exc:

@@ -202,6 +202,7 @@ def test_cli_parser_json_registered_everywhere():
                  ["week", "1", "--json"], ["hw", "--days", "7", "--json"],
                  ["hw-ls", "x", "--json"], ["hw-info", "x", "1", "--json"],
                  ["hw-questions", "x", "1", "--json"],
+                 ["hw-grades", "x", "--json"],
                  ["active", "x", "--ongoing", "--json"],
                  ["course-notice", "x", "--clazzid", "123", "--json"],
                  ["wrong", "x", "--kw", "信号", "--json"],

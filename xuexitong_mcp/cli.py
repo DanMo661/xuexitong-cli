@@ -832,16 +832,19 @@ def cmd_hw_grades(a) -> int:
     from .grades import GradeError, GradePaused, overview
     if not _require_course(a.course, a.clazzid):
         return 1
+    if a.offset < 0 or not 1 <= a.limit <= 30:
+        _stderr("offset 必须非负，limit 须为 1 到 30")
+        return 1
     cli = _client()
     _login_or_die(cli)
     try:
         result = overview(cli, a.course, a.clazzid, a.offset, a.limit)
     except GradeError as exc:
         _stderr(str(exc))
-        return 3 if isinstance(exc, GradePaused) else 1
-    except Exception:
+        return 3 if (isinstance(exc, GradePaused) or "9010" in str(exc)) else 1
+    except Exception as exc:
         _stderr("读取作业成绩失败，请核对网络和登录状态。")
-        return 1
+        return 3 if "9010" in str(exc) else 1
     if a.json:
         _print_json(result)
     else:

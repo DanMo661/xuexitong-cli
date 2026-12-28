@@ -110,4 +110,4 @@ def save_one(items, entries, ref, directory):
             out.close()
             Path(out.name).unlink(missing_ok=True)
             raise
-    return {"name": name, "path": out.name, "bytes": len(data)}
+    return {"name": Path(out.name).name, "path": out.name, "bytes": len(data)}

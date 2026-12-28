@@ -883,6 +883,7 @@ def test_security_server_save_dir_ics_ext_and_fmt_redaction():
 
 def test_fetch_homework_peer_review_and_pagination():
     """作业列表：过滤互评 eval-list 入口并自动翻页合并。"""
+    from tempfile import TemporaryDirectory
     from unittest.mock import MagicMock
     from xuexitong_mcp.client import ChaoxingClient
 
@@ -895,7 +896,7 @@ def test_fetch_homework_peer_review_and_pagination():
 
     page1 = (
         '<div class="head"><span>2/3</span></div></div>'
-        + _li("https://mooc1.chaoxing.com/mooc-ans/mooc2/work/task?workId=3", "大作业", "未交")
+        + _li("https://mooc1.chaoxing.com/mooc-ans/mooc2/work/task?workId=3", "pageNum: 99 大作业", "未交")
         + _li("https://mooc1.chaoxing.com/mooc-ans/mooc2/work/eval-list?workId=2", "实验02", "待互评")
         + _li("https://mooc1.chaoxing.com/mooc-ans/mooc2/work/task?workId=2", "实验02", "已完成")
         + '<script>$("#page").paging({ nowPage : 1, pageNum : 2 });</script>'
@@ -907,25 +908,29 @@ def test_fetch_homework_peer_review_and_pagination():
         + '<script>$("#page").paging({ nowPage : 2, pageNum : 2 });</script>'
     )
 
-    cli = ChaoxingClient()
-    cli.fetch_course_page = MagicMock(return_value='<input id="workEnc" value="w1"/><input id="openc" value="o1"/><input id="enc" value="e1"/>')
-    cli.get = MagicMock(side_effect=[MagicMock(text=page1), MagicMock(text=page2)])
-    res = cli.fetch_homework({"courseid": "10", "clazzid": "20", "cpi": "30"}, refresh=True)
-    assert res["progress"] == (2, 3)
-    assert [x["title"] for x in res["items"]] == ["大作业", "实验02", "实验01"]
-    assert [x["index"] for x in res["items"]] == [1, 2, 3]
-    assert all("/work/eval-list" not in x["url"] for x in res["items"])
-    assert cli.get.call_count == 2
-    assert cli.get.call_args_list[1].kwargs["params"]["pageNum"] == 2
+    with TemporaryDirectory() as tmp:
+        cli = ChaoxingClient(config_dir=tmp)
+        try:
+            cli.fetch_course_page = MagicMock(return_value='<input id="workEnc" value="w1"/><input id="openc" value="o1"/><input id="enc" value="e1"/>')
+            cli.get = MagicMock(side_effect=[MagicMock(text=page1), MagicMock(text=page2)])
+            res = cli.fetch_homework({"courseid": "10", "clazzid": "20", "cpi": "30"}, refresh=True)
+            assert res["progress"] == (2, 3)
+            assert [x["title"] for x in res["items"]] == ["pageNum: 99 大作业", "实验02", "实验01"]
+            assert [x["index"] for x in res["items"]] == [1, 2, 3]
+            assert all("/work/eval-list" not in x["url"] for x in res["items"])
+            assert cli.get.call_count == 2
+            assert cli.get.call_args_list[1].kwargs["params"]["pageNum"] == 2
 
-    # 数量仍不匹配时必须继续拦截报错
-    bad_page = '<div class="head"><span>1/3</span></div></div>' + _li("https://mooc1.chaoxing.com/mooc-ans/mooc2/work/task?workId=1", "作业1", "已完成")
-    cli.get = MagicMock(return_value=MagicMock(text=bad_page))
-    try:
-        cli.fetch_homework({"courseid": "10", "clazzid": "21", "cpi": "30"}, refresh=True)
-        raise AssertionError("缺失作业时应抛出无法核实异常")
-    except RuntimeError as e:
-        assert "无法核实完整作业列表" in str(e)
+            # 数量仍不匹配时必须继续拦截报错
+            bad_page = '<div class="head"><span>1/3</span></div></div>' + _li("https://mooc1.chaoxing.com/mooc-ans/mooc2/work/task?workId=1", "作业1", "已完成")
+            cli.get = MagicMock(return_value=MagicMock(text=bad_page))
+            try:
+                cli.fetch_homework({"courseid": "10", "clazzid": "21", "cpi": "30"}, refresh=True)
+                raise AssertionError("缺失作业时应抛出无法核实异常")
+            except RuntimeError as e:
+                assert "无法核实完整作业列表" in str(e)
+        finally:
+            cli.session.close()
 
 
 def run_all() -> int:

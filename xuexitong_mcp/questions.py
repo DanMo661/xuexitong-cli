@@ -176,7 +176,8 @@ def preview(client, course, index, title="", include_images=False, clazzid="", *
     if not 1 <= index <= len(entries):
         raise PreviewError("请先核对作业列表序号。")
     entry = entries[index - 1]
-    if title and title != entry["title"]:
+    clean_title = clean(entry["title"])
+    if title and title not in (entry["title"], clean_title):
         raise PreviewError("作业标题与列表不符。")
     url = entry["url"]
     if not re.fullmatch(r"https://mooc1\.chaoxing\.com/(?:mooc-ans/)?mooc2/work/"
@@ -204,9 +205,9 @@ def preview(client, course, index, title="", include_images=False, clazzid="", *
             entries_found = []
             items, sources = parse_questions(r.text, entries_found)
             break
-    result = {"title": clean(entry["title"]), "status": clean(entry["status"]), "index": index,
+    result = {"title": clean_title, "status": clean(entry["status"]), "index": index,
               "items": items, "imageCount": len(sources)}
-    result["attachments"] = describe(entries_found, matches[0], entry["title"])
+    result["attachments"] = describe(entries_found, matches[0], clean_title)
     if attachment_ref:
         result["download"] = save_one(result["attachments"], entries_found, attachment_ref, save_dir)
     if not items:
